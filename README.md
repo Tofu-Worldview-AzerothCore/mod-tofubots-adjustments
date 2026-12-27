@@ -13,6 +13,6 @@ Makes the bots a player brings into their group keep up like real party members.
 
 Clone into `modules/` of your AzerothCore source, re-run CMake, and rebuild. Copy `conf/mod_tofubots_adjustments.conf.dist` to `mod_tofubots_adjustments.conf`.
 
-Requires the [Tofu Worldview fork of mod-playerbots](https://github.com/Tofu-Worldview-AzerothCore/mod-playerbots) and [mod-tofu-quest-shelf](https://github.com/Tofu-Worldview-AzerothCore/mod-tofu-quest-shelf).
+Requires the [Tofu Worldview fork of mod-playerbots](https://github.com/Tofu-Worldview-AzerothCore/mod-tofu-playerbots) and [mod-tofu-quest-shelf](https://github.com/Tofu-Worldview-AzerothCore/mod-tofu-quest-shelf).
 
 MIT License. Part of [Tofu Worldview](https://github.com/Tofu-Worldview-AzerothCore).
