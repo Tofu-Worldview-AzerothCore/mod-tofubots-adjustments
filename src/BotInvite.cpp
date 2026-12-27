@@ -2,10 +2,11 @@
  * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's two invite windows, Invite Altbots and Invite ClassBots.
  *
  * The 3.3.5a client cannot see the item level, talents, or zone of an offline character, so the server sends the list. TofuBot asks with ".tofuinvite ..." on the core's addon command channel, and the answers are hidden addon whispers (prefix TofuInvite).
- * - "list": every character of every player account, whether or not it shares his account or guild, without random and class bots (accounts named RND...), dead Hardcore characters, characters whose challenge state differs from his (mod-challenge-modes lets only equal ones group), and GM accounts unless he is a GM. Read with asynchronous queries, so opening the window never holds up the world.
+ * - "list": every character of his own account and of the accounts in his families (BotFamily.h), for a GM those of every player account, without random and class bots (accounts named RND...), dead Hardcore characters, characters whose challenge state differs from his (mod-challenge-modes lets only equal ones group), and GM accounts unless he is a GM. Read with asynchronous queries, so opening the window never holds up the world. The names of the families he founded come with it.
  *   The characters of the accounts in TofuBotsAdjustments.Invite.StorageAccounts hold items and play no part in a group: their role is Other, whatever their talents.
  * - "state": who of that list is his own bot, in use by someone else, or on its way in, and the class bots in his group.
- * - "add <name>" logs a character of his last list in, with a permit for the ones playerbots' own rule refuses (TofuBotPermit.h in the fork), and brings it into his group; "remove <name>" takes it out and logs it out.
+ * - "add <name>" logs a character of his last list in and brings it into his group; "remove <name>" takes it out and logs it out.
+ * - "ask <name> [family]" does the same for any name he types: a character he may have joins at once (for a GM anyone's, random bots included), and the account of anyone else's is asked into that family, or into a new one.
  * - "class <a|h> <class ID> <t|h|m|r>": logs in a free class bot of that faction and class, and once it is in his group sets it to his level, gives it a premade spec of that role, and gears it at a random gear tier with the odds of the random bots (playerbots fork, TofuGearTiers).
  * Results go to the Playerbots channel, one line per result with its bots (TofuBotReport).
  *
@@ -31,7 +32,6 @@
 #include "AsyncCallbackProcessor.h"
 #include "Random.h"
 #include "ScriptMgr.h"
-#include "SocialMgr.h"
 #include "Timer.h"
 #include "Tokenize.h"
 #include "StringConvert.h"
@@ -50,11 +50,11 @@
 #include "RandomPlayerbotMgr.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuBotItems.h"
-#include "TofuBotPermit.h"
 #include "TofuBotReport.h"
 #include "TofuGearTiers.h"
 
 #include "BotChannel.h"
+#include "BotFamily.h"
 #include "BotRoles.h"
 #include "TofuBotsCommon.h"
 
@@ -86,8 +86,7 @@ namespace
     enum FromBits : uint32
     {
         FROM_ACCOUNT = 1,
-        FROM_FRIEND = 2,
-        FROM_GUILD = 4
+        FROM_FAMILY = 2
     };
 
     // A premade playerbots spec (Playerbots.PremadeSpecName) that fills a role, and how it is called in a report.
@@ -356,7 +355,12 @@ namespace
 
     // ---- The list
 
-    // "m": online as his own bot; "u": in use by someone else; "": free to invite (an autonomous alt playing on its own included).
+    bool IsGameMaster(Player* player)
+    {
+        return player->GetSession()->GetSecurity() >= SEC_GAMEMASTER;
+    }
+
+    // "m": online as his own bot; "u": in use by someone else; "": free to invite (an autonomous alt playing on its own and a random bot included).
     std::string StateOf(ObjectGuid guid, Player* master)
     {
         Player* bot = ObjectAccessor::FindConnectedPlayer(guid);
@@ -367,7 +371,10 @@ namespace
             return "u";
         if (botAI->GetMaster() == master)
             return "m";
-        return TofuAutonomousAlt::IsActive(bot) && !TofuAutonomousAlt::IsAltWithRealPlayer(bot) ? "" : "u";
+        if (TofuAutonomousAlt::IsActive(bot))
+            return TofuAutonomousAlt::IsAltWithRealPlayer(bot) ? "u" : "";
+        // Only a GM ever gets to ask for one (AskFor).
+        return sRandomPlayerbotMgr.IsRandomBot(bot) && !botAI->HasGameClientMaster() ? "" : "u";
     }
 
     void SendState(Player* master)
@@ -431,8 +438,6 @@ namespace
                 c.challenge = OnChallenge(online, keys); // the saved one can be older
             if (c.dead || c.challenge != masterChallenge)
                 continue;
-            if (master->GetSocial() && master->GetSocial()->HasFriend(c.guid))
-                c.from |= FROM_FRIEND;
             uint32 level = c.level, zone = c.zone;
             // Player::GetAverageItemLevel: 15 slots, no shirt, tabard, off hand, or ranged.
             float itemLevel = c.itemLevels / 15.0f;
@@ -448,6 +453,7 @@ namespace
             rows.push_back(c.name + "^" + std::to_string(c.race) + "^" + std::to_string(c.gender) + "^" + std::to_string(c.classId) + "^" + std::to_string(level) + "^" + std::to_string(static_cast<uint32>(std::max(0.0f, itemLevel) + 0.5f)) + "^" + main + "^" + off + "^" + std::to_string(c.from) + "^" + ZoneName(zone, master));
         }
         SendAddon(master, "LB");
+        SendPacked(master, "FF", TofuBots::Family::FoundedBy(master->GetSession()->GetAccountId()));
         SendPacked(master, "LR", rows);
         SendAddon(master, "LE");
         SendState(master);
@@ -461,7 +467,7 @@ namespace
         return text;
     }
 
-    void ReadCharacters(std::shared_ptr<ListRequest> const& request, QueryResult result, std::unordered_set<uint32> const& accounts)
+    void ReadCharacters(std::shared_ptr<ListRequest> const& request, QueryResult result, uint32 own, std::unordered_set<uint32> const& family)
     {
         if (!result)
             return;
@@ -480,7 +486,7 @@ namespace
             c.gender = fields[5].Get<uint8>();
             c.level = fields[6].Get<uint8>();
             c.zone = fields[7].Get<uint16>();
-            c.from = (accounts.contains(c.account) ? uint32(FROM_ACCOUNT) : 0u) | (fields[8].Get<uint8>() ? uint32(FROM_GUILD) : 0u);
+            c.from = c.account == own ? uint32(FROM_ACCOUNT) : family.contains(c.account) ? uint32(FROM_FAMILY) : 0u;
             request->candidates.emplace(c.guid.GetCounter(), std::move(c));
         } while (result->NextRow());
     }
@@ -559,19 +565,19 @@ namespace
     {
         auto request = std::make_shared<ListRequest>();
         request->master = master->GetGUID();
-        // Only for the From column: his own account and the linked ones.
-        std::unordered_set<uint32> own{ master->GetSession()->GetAccountId() };
-        PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_LINKS_BY_ACCOUNT);
-        stmt->SetData(0, master->GetSession()->GetAccountId());
-        if (PreparedQueryResult links = PlayerbotsDatabase.Query(stmt))
-            do
-                own.insert(links->Fetch()[0].Get<uint32>());
-            while (links->NextRow());
-        std::string const inGuild = "c.guid IN (SELECT gm.guid FROM guild_member gm WHERE gm.guildid = " + std::to_string(master->GetGuildId()) + ")";
-        std::string const noGm = master->GetSession()->GetSecurity() > SEC_PLAYER ? "" : " AND NOT EXISTS (SELECT 1 FROM account_access aa WHERE aa.id = a.id AND aa.gmlevel > 0)";
+        uint32 const own = master->GetSession()->GetAccountId();
+        std::unordered_set<uint32> const family = TofuBots::Family::AccountsWith(own);
+        std::string allowed;
+        if (!IsGameMaster(master))
+        {
+            std::vector<std::string> accounts{ std::to_string(own) };
+            for (uint32 account : family)
+                accounts.push_back(std::to_string(account));
+            allowed = " AND a.id IN (" + Join(accounts) + ") AND NOT EXISTS (SELECT 1 FROM account_access aa WHERE aa.id = a.id AND aa.gmlevel >= " + std::to_string(SEC_GAMEMASTER) + ")";
+        }
 
-        queries.AddCallback(LoginDatabase.AsyncQuery("SELECT a.id, a.username FROM account a WHERE a.username NOT LIKE 'RND%'" + noGm)
-            .WithCallback([request, own, inGuild](QueryResult result)
+        queries.AddCallback(LoginDatabase.AsyncQuery("SELECT a.id, a.username FROM account a WHERE a.username NOT LIKE 'RND%'" + allowed)
+            .WithCallback([request, own, family](QueryResult result)
             {
                 std::vector<std::string> ids;
                 std::unordered_set<std::string> const storage = StorageAccountNames();
@@ -590,10 +596,10 @@ namespace
                     return FinishList(request);
                 // Shared by every query of this list; "c" is the characters table in each of them.
                 std::string const who = "c.deleteDate IS NULL AND c.account IN (" + Join(ids) + ")";
-                queries.AddCallback(CharacterDatabase.AsyncQuery("SELECT c.guid, c.name, c.account, c.race, c.class, c.gender, c.level, c.zone, CASE WHEN " + inGuild + " THEN 1 ELSE 0 END FROM characters c WHERE " + who)
-                    .WithCallback([request, own, who](QueryResult characters)
+                queries.AddCallback(CharacterDatabase.AsyncQuery("SELECT c.guid, c.name, c.account, c.race, c.class, c.gender, c.level, c.zone FROM characters c WHERE " + who)
+                    .WithCallback([request, own, family, who](QueryResult characters)
                     {
-                        ReadCharacters(request, std::move(characters), own);
+                        ReadCharacters(request, std::move(characters), own, family);
                         ReadRest(request, who);
                     }));
             }));
@@ -646,6 +652,14 @@ namespace
         return true;
     }
 
+    bool HasOtherPlayer(Group* group, Player* master)
+    {
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource(); member && member != master && TofuBots::IsClientPlayer(member))
+                return true;
+        return false;
+    }
+
     void Add(Player* master, std::string name)
     {
         ObjectGuid guid;
@@ -673,7 +687,16 @@ namespace
         {
             if (Group* group = master->GetGroup(); group && !group->IsLeader(key) && !group->IsAssistant(key))
                 return AddResult(key, "Could not invite, you are not the leader or an assistant", name);
-            // An autonomous alt playing on its own: a normal invite, which it accepts and follows. A full party turns into a raid first, as it does for the other bots.
+            if (bot->InBattleground() || bot->InBattlegroundQueue())
+                return AddResult(key, "Could not invite, in a battleground or its queue", name);
+            // A random bot leaves a group of bots for him; one with another player in it keeps it.
+            if (Group* group = bot->GetGroup(); group && sRandomPlayerbotMgr.IsRandomBot(bot))
+            {
+                if (HasOtherPlayer(group, master))
+                    return AddResult(key, "In use by another player", name);
+                bot->RemoveFromGroup();
+            }
+            // An autonomous alt or a random bot playing on its own: a normal invite, which it accepts and follows. A full party turns into a raid first, as it does for the other bots.
             if (Group* group = master->GetGroup(); group && !group->isRaidGroup() && group->IsFull() && group->IsLeader(key))
                 group->ConvertToRaid();
             WorldPacket packet(CMSG_GROUP_INVITE, name.size() + 1 + 4);
@@ -686,8 +709,6 @@ namespace
         {
             if (!RoomForBot(master, mgr, "Could not log in", name))
                 return;
-            // The list has decided that he may have it.
-            TofuBotPermit::ScopedLogin const permit(master->GetSession()->GetAccountId(), guid);
             mgr->AddPlayerBot(guid, master->GetSession()->GetAccountId());
         }
         Pending pending;
@@ -695,6 +716,20 @@ namespace
         pending.name = name;
         pending.startMs = getMSTime();
         pendings[guid] = pending;
+    }
+
+    // A name he typed: his to bring along, or its account is asked.
+    void AskFor(Player* master, std::string name, std::string_view family)
+    {
+        ObjectGuid const guid = normalizePlayerName(name) ? sCharacterCache->GetCharacterGuidByName(name) : ObjectGuid::Empty;
+        uint32 const account = guid ? sCharacterCache->GetCharacterAccountIdByGuid(guid) : 0;
+        if (!account || guid == master->GetGUID())
+            return ChatHandler(master->GetSession()).SendSysMessage(account ? "That is you." : "There is no character called " + name + ".");
+        uint32 const own = master->GetSession()->GetAccountId();
+        if (!IsGameMaster(master) && account != own && !TofuBots::Family::Shares(account, own))
+            return TofuBots::Family::Ask(master, guid, family);
+        rosters[master->GetGUID()][name] = guid;
+        Add(master, name);
     }
 
     void Remove(Player* master, std::string name)
@@ -847,14 +882,6 @@ namespace
         return tier;
     }
 
-    bool HasOtherPlayer(Group* group, Player* master)
-    {
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->GetSource(); member && member != master && TofuBots::IsClientPlayer(member))
-                return true;
-        return false;
-    }
-
     // True when the invite is over, one way or the other.
     bool Settle(ObjectGuid guid, Pending& pending)
     {
@@ -935,6 +962,7 @@ public:
             { "list", HandleList, SEC_PLAYER, Console::No },
             { "state", HandleState, SEC_PLAYER, Console::No },
             { "add", HandleAdd, SEC_PLAYER, Console::No },
+            { "ask", HandleAsk, SEC_PLAYER, Console::No },
             { "remove", HandleRemove, SEC_PLAYER, Console::No },
             { "class", HandleClass, SEC_PLAYER, Console::No },
         };
@@ -976,6 +1004,16 @@ public:
         return true;
     }
 
+    static bool HandleAsk(ChatHandler* handler, std::string name, Tail family)
+    {
+        if (Player* player = Asker(handler))
+        {
+            AskFor(player, std::move(name), family);
+            SendState(player);
+        }
+        return true;
+    }
+
     static bool HandleRemove(ChatHandler* handler, std::string name)
     {
         if (Player* player = Asker(handler))
@@ -1002,7 +1040,7 @@ public:
 
     void OnStartup() override
     {
-        LOG_INFO("module", "TofuBotsAdjustments: invite windows enabled (altbots of every player account; class bots by faction, class, and role with a random gear tier).");
+        LOG_INFO("module", "TofuBotsAdjustments: invite windows enabled (altbots of his own account and families; class bots by faction, class, and role with a random gear tier).");
     }
 
     void OnUpdate(uint32 diff) override

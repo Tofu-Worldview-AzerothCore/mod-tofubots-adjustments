@@ -27,6 +27,7 @@
 #include "ScriptMgr.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuBotsCommon.h"
+#include "WorldSessionMgr.h"
 
 #include <mutex>
 #include <unordered_map>
@@ -232,6 +233,16 @@ void Handle(uint64 rawGuid, uint32 retries)
 
     if (type == TofuBots::BotType::RandomBot)
     {
+        // One a GM logged in while it was offline goes back offline; the random bot manager does not hold it.
+        if (!sRandomPlayerbotMgr.GetPlayerBot(bot->GetGUID()))
+            for (auto const& [account, session] : sWorldSessionMgr->GetAllSessions())
+                if (Player* player = session ? session->GetPlayer() : nullptr)
+                    if (PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(player); mgr && mgr->GetPlayerBot(bot->GetGUID()))
+                    {
+                        mgr->LogoutPlayerBot(bot->GetGUID());
+                        return;
+                    }
+
         if (!g_Config.randomRelease)
             return Skip(bot, "RandomBots.ReleaseMaster = 0");
 

@@ -760,7 +760,7 @@ TofuBotsAdjustments.Summon.WayfarerRange = 10
 ################################################################################
 # Invite windows
 #
-# TofuBot's Invite Altbots window lists every character a player may bring in as a bot, with its roles.
+# TofuBot's Invite Altbots window lists every character a player may bring in as a bot (of his own account and his families), with its roles.
 ################################################################################
 
 #
