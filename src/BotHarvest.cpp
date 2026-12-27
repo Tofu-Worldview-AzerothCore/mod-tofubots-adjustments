@@ -50,7 +50,7 @@ namespace
     std::string const STRATEGY_NAME = "tofu harvest";
     std::string const STRATEGY_ENTRY = "+" + STRATEGY_NAME;
 
-    // One order for everything the bot has the skill for, and one for each kind (Chris, 2026-12-25).
+    // One order for everything the bot has the skill for, and one for each kind.
     struct Order
     {
         char const* command;

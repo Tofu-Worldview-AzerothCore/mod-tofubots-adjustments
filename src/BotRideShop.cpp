@@ -5,7 +5,7 @@
  *
  * Both run once per command and pay with the bot's own gold: the bot does what its gold covers, cheapest first, and says at once what is left out and why (gold, level, or no trainer or vendor in range). It walks to each stop, on foot, as an override of its stance and movement mode (BotTools.h): "stop profession", any movement command of the master, or another profession job ends it.
  *
- * By itself (Chris, 2026-12-24; the automatic behavior "riding", off until turned on): when the master opens a riding trainer, or learns a rank there, his bots learn what that trainer teaches up to his skill, without walking there and without buying a mount.
+ * By itself (the automatic behavior "riding", off until turned on): when the master opens a riding trainer, or learns a rank there, his bots learn what that trainer teaches up to his skill, without walking there and without buying a mount.
  *
  * Trainer and vendor spawns are read once from the loaded creature data (non-instanced maps only). No playerbots file is edited: the strategy "tofu ride shop" is registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.RideShop.Enable is 1 at startup) and appended to playerbots' CombatStrategies and NonCombatStrategies every tick.
  */

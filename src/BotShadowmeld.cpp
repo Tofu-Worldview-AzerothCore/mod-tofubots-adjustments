@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): Shadowmeld as an escape (Chris, 2026-12-25). A player's own Night Elf bot that is under attack at LOW_PCT health or less, and is not a tank, drops everything and melds into the shadows: its attackers turn to someone else. It stands still, so healers can reach it, until it is back above SAFE_PCT or HOLD_MS are over; then it goes on as before. The core gives the threat back when the spell ends, so it only helps while somebody uses the time.
+ * mod-tofubots-adjustments (Tofu Worldview): Shadowmeld as an escape. A player's own Night Elf bot that is under attack at LOW_PCT health or less, and is not a tank, drops everything and melds into the shadows: its attackers turn to someone else. It stands still, so healers can reach it, until it is back above SAFE_PCT or HOLD_MS are over; then it goes on as before. The core gives the threat back when the spell ends, so it only helps while somebody uses the time.
  *
  * The master's commands still work meanwhile, and one that makes the bot act breaks the spell. No conf keys. The strategy "tofu shadowmeld" is registered into the ten class registries on the first world tick and appended to playerbots' CombatStrategies and NonCombatStrategies every tick; its action sits just below the commands, so while the bot holds still nothing of its own runs.
  */

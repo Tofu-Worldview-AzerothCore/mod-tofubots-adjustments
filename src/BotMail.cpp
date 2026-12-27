@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the mail of a player's own bots (Chris, 2026-12-25).
+ * mod-tofubots-adjustments (Tofu Worldview): the mail of a player's own bots.
  *
  *  - "check mail": what waits, from anywhere. One report for all bots: letters with an item or gold, then cash on delivery with what it costs, each as a total and then per bot, then the bots with nothing. Plain letters do not count, and nothing is taken.
  *  - "collect mail": the bot walks to the nearest mailbox and takes every item and all gold. It never pays cash on delivery. What does not fit stays in the mailbox.

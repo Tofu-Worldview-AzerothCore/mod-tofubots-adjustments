@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): a cast a player ordered one of his bots to make. No conf keys. See BotOrderedCast.h.
  *
- * While one runs, the controller's multiplier turns the bot's own movement, spells, and items off (BotController.cpp, Gate), the controller starts no fight, meal, or loot, and the quiet stances leave the cast alone (BotPassive.cpp, HostileCast). A fight does not end it (Chris, 2026-12-24): the bot finishes, then fights. Follow, Stay, Guard, Stop, an attack order, or another task calls it off (BotController.cpp, Hear).
+ * While one runs, the controller's multiplier turns the bot's own movement, spells, and items off (BotController.cpp, Gate), the controller starts no fight, meal, or loot, and the quiet stances leave the cast alone (BotPassive.cpp, HostileCast). A fight does not end it: the bot finishes, then fights. Follow, Stay, Guard, Stop, an attack order, or another task calls it off (BotController.cpp, Hear).
  */
 
 #include "BotOrderedCast.h"

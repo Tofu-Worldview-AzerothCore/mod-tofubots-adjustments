@@ -15,7 +15,7 @@ namespace TofuBots::Rest
     // The task was begun by the automatic behavior, so nothing is said about it. Any thread.
     bool Silent(Player* bot);
 
-    // Health or mana at or below the automatic threshold (Chris, 2026-12-24: 50%).
+    // Health or mana at or below the automatic threshold (50%).
     bool Low(Player* bot);
 
     // It can sit down and eat where it is: alive, out of combat, on the ground, in no vehicle.

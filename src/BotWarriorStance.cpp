@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments, warrior stances (Tofu Worldview): keeps every warrior bot in the stance of its rotation, as one of its buffs (Chris, 2026-12-25).
+ * mod-tofubots-adjustments, warrior stances (Tofu Worldview): keeps every warrior bot in the stance of its rotation, as one of its buffs.
  *
  * Stock playerbots casts a stance only in combat: Battle Stance for "arms", Berserker Stance for "fury", Defensive Stance for "prot". A death takes the stance away, and out of combat nothing puts it back.
  *

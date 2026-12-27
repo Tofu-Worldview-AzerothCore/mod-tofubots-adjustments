@@ -121,7 +121,7 @@ namespace
         std::vector<uint32> bonus; // trainer spells taught once the target is reached (stock trainer_spell at core 020e207)
     };
 
-    // Targets (Chris, 2026-12-17): the minimum the profession bonus needs, the dailies for Cooking (350) and Jewelcrafting (375), Alchemy 435 for the Northrend flasks Mixology boosts, First Aid 400 (past 350 only Frostweave Bandage 45545 comes from a trainer; Heavy Frostweave Bandage needs Manual 39152, which bots never use, so the bot stops where Frostweave turns gray if that is below 400).
+    // Targets: the minimum the profession bonus needs, the dailies for Cooking (350) and Jewelcrafting (375), Alchemy 435 for the Northrend flasks Mixology boosts, First Aid 400 (past 350 only Frostweave Bandage 45545 comes from a trainer; Heavy Frostweave Bandage needs Manual 39152, which bots never use, so the bot stops where Frostweave turns gray if that is below 400).
     std::vector<Profession> const PROFESSIONS = {
         { "alchemy", SKILL_ALCHEMY, 435, { 53042, 53901, 53902, 53903, 54213 } },
         { "blacksmithing", SKILL_BLACKSMITHING, 400, { 55628, 55641 } },
@@ -1305,7 +1305,7 @@ namespace
                 auto skillRecipes = idx.recipesBySkill.find(profession.skill);
                 if (skillRecipes != idx.recipesBySkill.end())
                 {
-                    // Trainer recipes (and known ones) first; recipe items from the bags and tabs only when no trainer or known recipe could raise the skill at all, materials aside (Chris, 2026-12-18).
+                    // Trainer recipes (and known ones) first; recipe items from the bags and tabs only when no trainer or known recipe could raise the skill at all, materials aside.
                     bool trainerPossible = false;
                     for (bool const books : { false, true })
                     {
@@ -2300,7 +2300,7 @@ namespace
                     std::string list = lister.ShoppingList();
                     if (list.empty())
                     {
-                        // No materials would help: a recipe item might (Chris, 2026-12-18). Ask for one and wait; the 30 s recheck reads the tabs again.
+                        // No materials would help: a recipe item might. Ask for one and wait; the 30 s recheck reads the tabs again.
                         Planner hinter(bot, *job.profession, inv);
                         hinter.skipBooks = job.badBooks;
                         std::string const hint = hinter.RecipeHint();
@@ -2798,7 +2798,7 @@ class TofuBotProfessions_PlayerScript : public PlayerScript
 public:
     TofuBotProfessions_PlayerScript() : PlayerScript("TofuBotProfessions_PlayerScript", { PLAYERHOOK_ON_LOGOUT }) {}
 
-    // Training ends with the session (Chris, 2026-12-24).
+    // Training ends with the session.
     void OnPlayerLogout(Player* player) override
     {
         if (!player)

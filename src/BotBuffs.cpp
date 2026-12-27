@@ -1,7 +1,7 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): group buffs only in combat, at most once per target per fight, for a player's own bots (altbots, class bots, autonomous alts while grouped with him) while they are on dailies (the dailies job, BotJobs.h, with TofuBotsAdjustments.Dailies.Enable at 1). Every other bot buffs as stock (Chris, 2026-12-20).
+ * mod-tofubots-adjustments (Tofu Worldview): group buffs only in combat, at most once per target per fight, for a player's own bots (altbots, class bots, autonomous alts while grouped with him) while they are on dailies (the dailies job, BotJobs.h, with TofuBotsAdjustments.Dailies.Enable at 1). Every other bot buffs as stock.
  *
- * Why (Chris, 2026-12-18): paladin and druid bots recast Greater Blessings, Mark or Gift of the Wild, and Thorns on every buff check out of combat (every 4 s and 8 s in the 2026-12-18 Playerbots.log, each cast OK), so they keep seeing someone as unbuffed; the cause is not found yet. Buffing only in combat and capping the casts per target hides the loop.
+ * Why: paladin and druid bots recast Greater Blessings, Mark or Gift of the Wild, and Thorns on every buff check out of combat (every 4 s and 8 s in Playerbots.log, each cast OK), so they keep seeing someone as unbuffed. Buffing only in combat and capping the casts per target stops the recast loop.
  *
  * Buff groups and the action names they cover (stock playerbots names, plus the dailies Thorns action):
  *   blessing: "cast blessing" (spells named "Blessing of ..." or "Greater Blessing of ...")

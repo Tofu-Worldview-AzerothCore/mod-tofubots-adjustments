@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the work a player's own bots do on what lies in guild bank tabs 1 and 2 (Chris, 2026-12-25), for one bot or a whole raid at once:
+ * mod-tofubots-adjustments (Tofu Worldview): the work a player's own bots do on what lies in guild bank tabs 1 and 2, for one bot or a whole raid at once:
  *
  *  - "disenchant": green, blue, and epic weapons and armor within its skill, one at a time.
  *  - "prospect" and "mill": ore and herbs within its skill, in fives.

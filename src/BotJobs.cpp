@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the jobs (Chris, 2026-12-24): Normal, Dailies, and Gathering in one place. A bot has exactly one, saved as the toggle "job" (no row: Normal). Each job registers what it changes (Hooks); this file is the only one that applies them, every APPLY_MS on the bot's own update, so a stock strategy reset is undone within that time. The role (BotRoles.cpp) is applied right after the jobs.
+ * mod-tofubots-adjustments (Tofu Worldview): the jobs: Normal, Dailies, and Gathering in one place. A bot has exactly one, saved as the toggle "job" (no row: Normal). Each job registers what it changes (Hooks); this file is the only one that applies them, every APPLY_MS on the bot's own update, so a stock strategy reset is undone within that time. The role (BotRoles.cpp) is applied right after the jobs.
  *
  * Commands (master only, whisper or party chat): "job <normal|dailies|gathering>", and "job" alone says which one it has. "dailies" and "gathering <defensive|aggressive|off>" set the same thing (BotDailies.cpp, BotGathering.cpp).
  *

@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the role of a player's bot (claude/todo/bot-behavior-model.md in the project docs): Auto follows the talents, a fixed role loads another rotation. Talents and gear are never touched.
+ * mod-tofubots-adjustments (Tofu Worldview): the role of a player's bot: Auto follows the talents, a fixed role loads another rotation. Talents and gear are never touched.
  */
 
 #ifndef TOFUBOTS_ROLES_H
@@ -22,7 +22,7 @@ namespace TofuBots::Roles
     // The role the bot plays now: a chosen one it can play, else the talents'. Players and random bots: the talents'. Never Auto. Any thread.
     Role Of(Player* player);
 
-    // What a DPS could also do (Chris, 2026-12-25): a melee DPS whose class can tank is an off-tank, on the job Dailies only an Unholy death knight, which takes over there; a ranged DPS whose class heals is an off-healer. A racial heal does not count. It changes names and places only. Any thread.
+    // What a DPS could also do: a melee DPS whose class can tank is an off-tank, on the job Dailies only an Unholy death knight, which takes over there; a ranged DPS whose class heals is an off-healer. A racial heal does not count. It changes names and places only. Any thread.
     TofuOffRoles::OffRole OffRoleOf(Player* player);
 
     // Its class and spells have a rotation for this role. Auto always. Any thread.

@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): one report per "ride" command and per "vcast ?", however many of the master's bots hear it (report standard: claude/reference/bot-reports.md in the project docs).
+ * mod-tofubots-adjustments (Tofu Worldview): one report per "ride" command and per "vcast ?", however many of the master's bots hear it.
  */
 
 #ifndef TOFUBOTS_RIDE_REPORT_H

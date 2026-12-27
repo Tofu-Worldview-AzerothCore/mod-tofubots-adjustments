@@ -1,9 +1,9 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): Rest Up (Chris, 2026-12-24). Eating and drinking is always an order, never something the bot does on its own: the controller (BotController.cpp) turns stock eating off. The order is "eat" or "drink" (TofuBot's Rest Up), or the automatic behavior "rest" (BotAutoBehaviors.cpp), which the controller sends silently in Default at LOW_PCT health or mana or less.
+ * mod-tofubots-adjustments (Tofu Worldview): Rest Up. Eating and drinking is always an order, never something the bot does on its own: the controller (BotController.cpp) turns stock eating off. The order is "eat" or "drink" (TofuBot's Rest Up), or the automatic behavior "rest" (BotAutoBehaviors.cpp), which the controller sends silently in Default at LOW_PCT health or mana or less.
  *
  * The task is one of the jobs in BotTools.h, so a movement command, a stop command, or another job ends it and the bot does not follow meanwhile. It is done when health and mana are both full. A meal under the food cheat asks for a wait of up to 20 s in which the bot reads no command, so the task looks again every LOOK_MS instead.
  *
- * Undead bots cannibalize instead of eating whenever the spell is ready and a humanoid or undead corpse lies within FEAST_RANGE (Chris, 2026-12-25). They walk to it, but never break Stay or Guard for it. By a bot the spell restores FEAST_PCT of health and of mana a second; a player's own stays at the stock 7% health every 2 s. The world thread adds the difference (Feed). A feast that is broken off goes on as a meal.
+ * Undead bots cannibalize instead of eating whenever the spell is ready and a humanoid or undead corpse lies within FEAST_RANGE. They walk to it, but never break Stay or Guard for it. By a bot the spell restores FEAST_PCT of health and of mana a second; a player's own stays at the stock 7% health every 2 s. The world thread adds the difference (Feed). A feast that is broken off goes on as a meal.
  *
  * Bots the controller does not run live keep the stock "eat" and "drink".
  */

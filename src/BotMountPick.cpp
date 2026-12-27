@@ -29,11 +29,11 @@ namespace
     constexpr uint32 RIDING_EXPERT = 225;
     constexpr uint32 RIDING_ARTISAN = 300;
     constexpr uint32 RIDING_JOURNEYMAN = 150;
-    // Druid forms used as mounts (Spell.dbc read 2026-12-07): Flight Form and Swift Flight Form carry the Fly aura (201) and get their speed from passive spells 33948 (+150%) and 40121 (+280%, aura 206); Travel Form 783 gives +40% run speed (passive 5419).
+    // Druid forms used as mounts (Spell.dbc): Flight Form and Swift Flight Form carry the Fly aura (201) and get their speed from passive spells 33948 (+150%) and 40121 (+280%, aura 206); Travel Form 783 gives +40% run speed (passive 5419).
     constexpr uint32 SPELL_TRAVEL_FORM = 783;
     constexpr uint32 SPELL_FLIGHT_FORM = 33943;
     constexpr uint32 SPELL_SWIFT_FLIGHT_FORM = 40120;
-    constexpr uint32 SPELL_GHOST_WOLF = 2645; // shaman, +40% run speed, outdoors only (Spell.dbc read 2026-12-21)
+    constexpr uint32 SPELL_GHOST_WOLF = 2645; // shaman, +40% run speed, outdoors only (Spell.dbc)
     constexpr int32 FLIGHT_FORM_SPEED = 150;
     constexpr int32 SWIFT_FLIGHT_FORM_SPEED = 280;
     // A mount at or above these speeds ranks like one at them, as in mod-tofu-random-mount: the best stock mounts. Without it a bot that knows one of mod-retail-collection's faster mounts (up to +310%) would ride nothing else.
@@ -168,7 +168,7 @@ namespace TofuBots::MountPick
                 Consider(mounts.ground, spellId, std::min(groundSpeed, TOP_GROUND_SPEED));
         }
 
-        // A druid's fastest flight form comes before every flying mount (Chris, 2026-12-20).
+        // A druid's fastest flight form comes before every flying mount.
         if (uint32 const form = BestFlightForm(bot))
             mounts.flyer = { form, form == SPELL_SWIFT_FLIGHT_FORM ? SWIFT_FLIGHT_FORM_SPEED : FLIGHT_FORM_SPEED };
         return mounts;

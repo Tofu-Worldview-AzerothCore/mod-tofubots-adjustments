@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the errands a player sends his own bots on by hand (Chris, 2026-12-23), each the manual form of something that also happens by itself (BotAutoBehaviors.cpp). No conf keys of its own; the search range is TofuBotsAdjustments.Tools.SearchRange.
+ * mod-tofubots-adjustments (Tofu Worldview): the errands a player sends his own bots on by hand, each the manual form of something that also happens by itself (BotAutoBehaviors.cpp). No conf keys of its own; the search range is TofuBotsAdjustments.Tools.SearchRange.
  *
  *  - "sell and restock": the bot walks to the nearest vendor that repairs (the nearest of any kind when nothing it wears is damaged), sells its junk, repairs, and buys ammo and class reagents there. While it is still short of some, it goes on to the nearest vendor that sells them. The rules for what is sold and bought are those of mod-autonomous-altbots' vendor step (TofuAutonomousAlt::SellJunk, RepairAndRestock, NeedsRestock).
  *  - "deposit guild bank": the bot walks to the nearest guild vault and deposits its items, then its gold (TofuAutonomousAlt::DepositToGuildBank, on the world thread).

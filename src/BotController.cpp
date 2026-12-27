@@ -1,10 +1,10 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the controller (Chris, 2026-12-22, live since 2026-12-24): for each bot of a player it works out which behavior the model (BotModel.h) has it in, from the world and the master's commands (BotCommandTable.h), writes every change with its cause to Server.log, and at mode 2 makes the bot follow it.
+ * mod-tofubots-adjustments (Tofu Worldview): the controller: for each bot of a player it works out which behavior the model (BotModel.h) has it in, from the world and the master's commands (BotCommandTable.h), writes every change with its cause to Server.log, and at mode 2 makes the bot follow it.
  *
  * Who: altbots, class bots, and autonomous alts while grouped with their player, each by its own key (TofuBotsAdjustments.Controller.AltBots, .ClassBots, .AutonomousAlts: 0 off, 1 log only, 2 live; reloads). Not in battlegrounds and arenas. At 0 and 1 the bots fight and eat as before.
  *
  * Every CHECK_MS on the bot's own update (Tick): the master's lines heard since the last check are read through the table and obeyed, then the world is read into Facts and looked at.
- *   - In a fight (Reactive: the bot itself or its pet; Defensive and up: also a group member within STANCE_RANGE, or his pet): it damaged an enemy or cast a spell on it that causes aggro (SpellInfo::HasInitialAggro; Hunter's Mark does not), or an enemy damaged it (a hit absorbed whole counts) or cast any harmful spell on it. Being chased is not enough (Chris, 2026-12-24). The hooks note it per member (Member); it counts until that enemy is dead, gone, or out of the fight. Once a bot is in Combat, whatever has one of them as a threat counts too, so adds are fought.
+ *   - In a fight (Reactive: the bot itself or its pet; Defensive and up: also a group member within STANCE_RANGE, or his pet): it damaged an enemy or cast a spell on it that causes aggro (SpellInfo::HasInitialAggro; Hunter's Mark does not), or an enemy damaged it (a hit absorbed whole counts) or cast any harmful spell on it. Being chased is not enough. The hooks note it per member (Member); it counts until that enemy is dead, gone, or out of the fight. Once a bot is in Combat, whatever has one of them as a threat counts too, so adds are fought.
  *   - Targets of their own (Aggressive, Belligerent, Driven; SearchTargets): within PICK_RANGE of the master on Follow, within STANCE_RANGE of the bot on Guard and Stay, in line of sight, inside the leash, attackable; never a critter or a training dummy. Aggressive takes every hostile one, Belligerent also the others but no neutral creature of a faction players have a reputation with (town guards), Driven only creatures the bot or its master needs for a quest (BotQuestMobs.h). The job makes no difference. Raid icons mean nothing.
  *   - No fight in the air, more than FOLLOW_LEASH from the master on Follow, or on the way back to him (Fight::Recalling).
  *
@@ -106,8 +106,8 @@ namespace
 
     constexpr uint32 CHECK_MS = 500;
     constexpr uint32 SEARCH_MS = 1000;            // how often a stance with targets of its own looks for one
-    constexpr float STANCE_RANGE = 30.0f;         // yards from the bot (Chris, 2026-12-22)
-    constexpr float PICK_RANGE = 40.0f;           // yards from the master, on Follow, for targets of its own (Chris, 2026-12-24)
+    constexpr float STANCE_RANGE = 30.0f;         // yards from the bot
+    constexpr float PICK_RANGE = 40.0f;           // yards from the master, on Follow, for targets of its own
     constexpr float FIGHT_RANGE = 100.0f;         // a fight it is in goes on this far
     constexpr float FOLLOW_LEASH = 100.0f;        // yards from the master
     constexpr uint32 TASK_START_MS = 5000;        // an order may take this long to begin
@@ -175,7 +175,7 @@ namespace
 
     // ---------------------------------------------------------------- Warsong Gulch
 
-    // The bot's player is in the same Warsong Gulch, so it obeys him there as everywhere (Chris, 2026-12-25). Any other battleground or arena is left to the stock tactics.
+    // The bot's player is in the same Warsong Gulch, so it obeys him there as everywhere. Any other battleground or arena is left to the stock tactics.
     bool ObeysInBattleground(Player* bot, PlayerbotAI* botAI)
     {
         Battleground* bg = bot->GetBattleground();
@@ -688,7 +688,7 @@ namespace
         }
     }
 
-    // What a change of behavior does to the bot at once. Every task that is cut short is told to the master (Chris, 2026-12-26), but for the rests and loot runs the bot begins by itself, which are silent.
+    // What a change of behavior does to the bot at once. Every task that is cut short is told to the master, but for the rests and loot runs the bot begins by itself, which are silent.
     void Act(Player* bot, PlayerbotAI* botAI, Watch& watch, Task before, Change const& change)
     {
         // One action each, and they go on in a fight: a bot in Combat casts and fights on.
@@ -1197,7 +1197,7 @@ namespace
             lines.swap(watch.inbox.lines);
         }
 
-        // Stock tactics run there (claude/todo/bot-behavior-model.md, Pinned), but in Warsong Gulch it goes on.
+        // Stock tactics run there, but in Warsong Gulch it goes on.
         bool const inBattleground = bot->InBattleground() || bot->InArena();
         if (inBattleground && !ObeysInBattleground(bot, botAI))
         {

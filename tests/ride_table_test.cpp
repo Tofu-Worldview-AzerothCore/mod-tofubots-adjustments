@@ -1,5 +1,5 @@
 /*
- * Prints where the riding table (src/BotRideTable.h) takes a bot from every cell, for each kind of bot, and checks it against the table Chris settled (2026-12-21), written out again below. No server needed:
+ * Prints where the riding table (src/BotRideTable.h) takes a bot from every cell, for each kind of bot, and checks it against the settled table, written out again below. No server needed:
  *   g++ -std=c++20 -Wall -Wextra -Isrc tests/ride_table_test.cpp -o /tmp/ride_table_test && /tmp/ride_table_test
  */
 
@@ -61,7 +61,7 @@ namespace
         return End::Loop;
     }
 
-    // Chris's cells. F form, U flyer in the air, D flyer landed, G ground mount, W a flying mount walking (a bot with no real ground mount), 0 on foot, = stays as it came. Left to right, the first the bot can take.
+    // Expected cells. F form, U flyer in the air, D flyer landed, G ground mount, W a flying mount walking (a bot with no real ground mount), 0 on foot, = stays as it came. Left to right, the first the bot can take.
     char const* const SPEC[6][5] = {
         { "0", "0", "0", "0", "0" },
         { "0", "0", "0", "0", "0" },
@@ -89,7 +89,7 @@ namespace
         return End::Loop;
     }
 
-    // The fixed mount settings (Chris, 2026-12-23): the best the bot can take in the setting's order; one it rides already counts as one it can take. On Flying a flyer is where Auto has a flyer: up with a flying master and over one who rides on the ground, else landed.
+    // The fixed mount settings: the best the bot can take in the setting's order; one it rides already counts as one it can take. On Flying a flyer is where Auto has a flyer: up with a flying master and over one who rides on the ground, else landed.
     End ExpectedFixed(Mount mount, MainRide main, BotRide bot, Can const& can)
     {
         bool const flyer = OnFlyer(bot);

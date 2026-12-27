@@ -1,15 +1,15 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): Loot Nearby (Chris, 2026-12-24). The bot goes to everything it may loot within RANGE yards, nearest first, in every loot method, Free For All included, and takes all that the core lets it take.
+ * mod-tofubots-adjustments (Tofu Worldview): Loot Nearby. The bot goes to everything it may loot within RANGE yards, nearest first, in every loot method, Free For All included, and takes all that the core lets it take.
  *
  * By order ("add all loot", TofuBot's Loot Nearby): corpses, chests, objects on the ground that hold an item its quests need, and objects that a quest wants clicked. By itself (the automatic behavior "loot", BotAutoBehaviors.cpp, begun by the controller in Default): corpses and the objects that hold a needed quest item, nothing else. Never herbs, ore, fishing pools, or skins: those are Gather and Fish. Never the bot's quest items: those are "qitem".
  *
  * Why not stock "loot": it refuses in a Free For All group (Playerbots.FreeMethodLoot 0), sees only LootDistance yards, and gathers and skins along the way. The controller turns the stock loot actions off for the bots it runs live; this task walks by itself and uses only stock "open loot", whose reply stock "store loot" handles.
  *
- * Every bot empties a corpse of what is its own (Chris, 2026-12-26): quest items, items for everyone, and conditional items lie in it once per player, and it cannot be skinned until each has taken his. So any number of bots go to the same corpse for those. For the rest two bots never go for the same thing: a target is claimed for CLAIM_MS. With nothing else left, a bot on an order waits for the claimed ones, which may hold something for it once the other bot is done (round robin, a full bag, a quest object).
+ * Every bot empties a corpse of what is its own: quest items, items for everyone, and conditional items lie in it once per player, and it cannot be skinned until each has taken his. So any number of bots go to the same corpse for those. For the rest two bots never go for the same thing: a target is claimed for CLAIM_MS. With nothing else left, a bot on an order waits for the claimed ones, which may hold something for it once the other bot is done (round robin, a full bag, a quest object).
  *
  * A target a bot is done with is left alone for a while by its automatic looting, so what it may not take does not draw it back.
  *
- * Flags (Chris, 2026-12-25): in Warsong Gulch, for bots the controller runs there, an order goes for a flag first: the enemy's in its base or on the ground, or ours on the ground. Every bot that heard the order runs for it at once, without claims, also in a fight, and the first to click it has it. By itself a bot never touches a flag. With it, it scores within 25 yards of its own flag (the playerbots fork's "check flag", let through by the controller).
+ * Flags: in Warsong Gulch, for bots the controller runs there, an order goes for a flag first: the enemy's in its base or on the ground, or ours on the ground. Every bot that heard the order runs for it at once, without claims, also in a fight, and the first to click it has it. By itself a bot never touches a flag. With it, it scores within 25 yards of its own flag (the playerbots fork's "check flag", let through by the controller).
  *
  * It is one of the jobs in BotTools.h: Follow, Stay, Guard, Stop, or another job ends it. On Stay it takes only what is in reach, on Guard only what is within the leash of its spot.
  */

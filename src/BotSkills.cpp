@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): "skills" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
- * Said in party or raid chat: one report for all bots, a line per skill (Chris, 2026-12-25): "Alchemy: Cents (435/450, Elixir Master), Sense (210/225)." Primary professions by name, then Cooking, First Aid, Fishing, Riding with the master's own, and Lockpicking; the highest skill first; skill and rank cap, then the specializations the bot knows (spell IDs read from Spell.dbc 2026-12-18). The bots join their master's open report, and the world thread posts it GATHER_MS after the last one joined.
+ * Said in party or raid chat: one report for all bots, a line per skill: "Alchemy: Cents (435/450, Elixir Master), Sense (210/225)." Primary professions by name, then Cooking, First Aid, Fishing, Riding with the master's own, and Lockpicking; the highest skill first; skill and rank cap, then the specializations the bot knows. The bots join their master's open report, and the world thread posts it GATHER_MS after the last one joined.
  *
  * Whispered to one bot: that bot answers alone, "Primary: ..." and "Secondary: ...".
  *
@@ -69,7 +69,7 @@ namespace
         char const* name;
     };
 
-    // Spell.dbc names and SkillLineAbility skill lines checked 2026-12-18.
+    // Spell.dbc names and SkillLineAbility skill lines.
     Specialization const SPECIALIZATIONS[] = {
         { 171, 28677, "Elixir Master" },
         { 171, 28675, "Potion Master" },

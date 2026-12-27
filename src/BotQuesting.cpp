@@ -136,7 +136,7 @@ namespace
     constexpr float RIDE_SEARCH_RANGE = 40.0f;
     constexpr float NO_TARGET_DISTANCE = 4.0f;
     constexpr float GAMEOBJECT_SEARCH_RANGE = 15.0f;  // qitem: objects this close to the master's target count for object items
-    constexpr float QITEM_SEARCH_RANGE = 8.0f;        // qitem with nothing targeted: creatures and objects this close to the master count (Chris, 2026-12-07)
+    constexpr float QITEM_SEARCH_RANGE = 8.0f;        // qitem with nothing targeted: creatures and objects this close to the master count
     constexpr uint32 SHARED_PICK_MS = 3 * IN_MILLISECONDS;
     constexpr uint32 ANSWERED_MS = 60 * IN_MILLISECONDS; // qitem with nothing targeted: a creature whose script answered the item comes last for this long, since most answer once and then leave or fight
     constexpr int32 SCORE_ANSWERED = 1; // below any other pick with evidence
@@ -147,7 +147,7 @@ namespace
     constexpr float VEHICLE_SLOT_MOVE = 1.0f;            // vehicle follow: re-issue the follow when the slot's distance moves more than this many yards
     constexpr float VEHICLE_SLOT_TURN = static_cast<float>(M_PI) / 18.0f; // or its angle more than 10 degrees
     constexpr uint8 VEHICLE_BAR_SLOTS = 6;
-    constexpr uint32 MIRROR_HOLD_MS = 3 * IN_MILLISECONDS; // spell mirror: how long after the master's press a bot may still cast the spell (Chris, 2026-12-21)
+    constexpr uint32 MIRROR_HOLD_MS = 3 * IN_MILLISECONDS; // spell mirror: how long after the master's press a bot may still cast the spell
 
     struct Settings
     {
@@ -2065,7 +2065,7 @@ namespace
             bot->StopMoving();
             if (job.needsLance && !bot->HasAura(SPELL_LANCE_EQUIPPED))
                 return FailRide("I need a lance equipped to ride " + target->GetName() + ".", "Lost its lance on the way");
-            // Mounted players cannot click vehicles; a druid leaves its form first (Chris, 2026-12-20; the core's vehicle entry removes mounts, not forms), and druid forms puts its spec form back after it gets out.
+            // Mounted players cannot click vehicles; a druid leaves its form first (the core's vehicle entry removes mounts, not forms), and druid forms puts its spec form back after it gets out.
             TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
             if (bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE)
                 bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
@@ -2163,7 +2163,7 @@ namespace
                 targets.SetDst(*job.dest);
                 targetText = "the ground";
             }
-            // The job goes on until the cast is over, so the controller does not have the bot follow in the middle of it (Chris, 2026-12-24).
+            // The job goes on until the cast is over, so the controller does not have the bot follow in the middle of it.
             Job cast = job;
             cast.casting = true;
             ++cast.tries;

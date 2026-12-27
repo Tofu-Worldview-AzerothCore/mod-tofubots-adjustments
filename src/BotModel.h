@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the behavior model (Chris, 2026-12-22): the rules for which behavior a player's bot is in and what may change it. A bot is in exactly one behavior: Default, Specialized (one task), Combat, or Dead. Stance decides what the world may start, the master's commands what he starts; whatever ends goes to Default, and nothing is remembered.
+ * mod-tofubots-adjustments (Tofu Worldview): the behavior model: the rules for which behavior a player's bot is in and what may change it. A bot is in exactly one behavior: Default, Specialized (one task), Combat, or Dead. Stance decides what the world may start, the master's commands what he starts; whatever ends goes to Default, and nothing is remembered.
  *
  * BotController.cpp reads the world into Facts and the master's lines into Commands (BotCommandTable.h), asks here, and acts on the answer. No feature decides on its own when a fight or a command ends it.
  *
@@ -23,7 +23,7 @@ namespace TofuBots::Model
         Dead,
     };
 
-    // What the world may start (Chris, 2026-12-24). The same on every job, against creatures, players, and random bots alike. From Defensive on, each answers everything Defensive answers; from Aggressive on, each also picks targets of its own (PicksItself).
+    // What the world may start. The same on every job, against creatures, players, and random bots alike. From Defensive on, each answers everything Defensive answers; from Aggressive on, each also picks targets of its own (PicksItself).
     enum class Stance
     {
         Passive,    // nothing starts a fight
@@ -217,7 +217,7 @@ namespace TofuBots::Model
 
     enum class Kind
     {
-        // Settings: never refused. With Reception off no command gets this far, settings and Stop included (Chris, 2026-12-26).
+        // Settings: never refused. With Reception off no command gets this far, settings and Stop included.
         SetStance,
         SetAnchor,     // also ends what the bot is doing, even when it is set already
         SetMount,

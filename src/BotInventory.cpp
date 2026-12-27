@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's Manage Inventory window (Chris, 2026-12-24): one own bot's worn gear, bags, and bank, and what the player does with them there. No conf keys.
+ * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's Manage Inventory window: one own bot's worn gear, bags, and bank, and what the player does with them there. No conf keys.
  *
  * What the player equips by hand is put on whether or not it is an upgrade (TofuBotItems::OrderedEquip lifts the rule that bots leave unbound bind on equip gear in their bags). Moving within and between bags and bank works anywhere: "move" to the first place that fits, "place" to one bag or one slot of it, where stacks merge and other items swap places as in the client (Player::SwapItem). A sell mark is kept per stack as toggle "sell <item GUID>" (BotToggles.h) with the item's entry as its value; mod-autonomous-altbots sells marked stacks at the next Sell and Restock and never deposits them. Marks of items that are gone are purged at startup (BotToggles.cpp).
  *
@@ -316,7 +316,7 @@ namespace
         }
     }
 
-    // Destroying an item and binding one is for characters of the player's own account and accounts linked with it: a guildmate's character can be his bot too, and a class bot is nobody's (Chris, 2026-12-24). Marking for sale works on every own bot (Chris, 2026-12-26).
+    // Destroying an item and binding one is for characters of the player's own account and accounts linked with it: a guildmate's character can be his bot too, and a class bot is nobody's. Marking for sale works on every own bot.
     bool MayDecide(Player* player, Player* bot)
     {
         uint32 const account = player->GetSession()->GetAccountId();

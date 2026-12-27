@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the job of a player's bot (claude/todo/bot-behavior-model.md in the project docs): what Default and Combat contain. One at a time, saved per character. A job lists only its differences from Normal, which is the stock behavior of class and spec. What starts a fight is the stance alone, the same on every job (Chris, 2026-12-24).
+ * mod-tofubots-adjustments (Tofu Worldview): the job of a player's bot: what Default and Combat contain. One at a time, saved per character. A job lists only its differences from Normal, which is the stock behavior of class and spec. What starts a fight is the stance alone, the same on every job.
  */
 
 #ifndef TOFUBOTS_JOBS_H

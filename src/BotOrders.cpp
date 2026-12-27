@@ -1,12 +1,12 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the master's one-off commands as overrides of a bot's baseline, for his own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-22. Conf key: TofuBotsAdjustments.Summon.WayfarerRange.
+ * mod-tofubots-adjustments (Tofu Worldview): the master's one-off commands as overrides of a bot's baseline, for his own bots (altbots, class bots, autonomous alts while grouped with him). Conf key: TofuBotsAdjustments.Summon.WayfarerRange.
  *
  * Every bot has a baseline: a stance (BotModel.h, BotPassive.cpp) and a movement mode (Follow, Stay, Guard; BotStances.cpp). A command runs over it until it is finished, then the baseline goes on. The movement mode's limits hold during a command too. This file adds:
  *  - Attack ("attack", "pull", "pull rti", and "do attack rti target", each also with an "@role" prefix; stock actions, replaced by ones that note the order when the master gave it; raid strategies start some of them too, which is no order and does nothing on Pacifist and Passive): on Pacifist and Passive the stance rests while the order runs, so the bot fights, heals, and cures as its class does (Attacking() is what BotPassive.cpp asks), and it goes back to the stance silently. The order ends when the target is dead or gone, when the bot is more than ATTACK_LEASH yards from its master or on another map, when the bot dies, and on the master's Follow, Pacifist, or Passive command. If the bot loses the target before that (out of sight, after a summon), it attacks it again every ORDER_CHECK_MS.
- *  - Summon ("summon", stock action replaced): always teleports the bot to its master, in combat too (the bot stays in combat and goes on fighting), and dead or as a ghost without reviving it. What it was doing goes on where it lands: a fight, a job, an errand, a corpse run; on Stay and Guard the new place is its spot (Chris, 2026-12-24). A bot that steers a vehicle brings it along, unless a player sits in it, it is a player's mount, it is rooted, or he is on another map: then the bot leaves it. A bot in a seat that does not steer (a passenger, a gunner on a scripted flight, a fixed turret) is not touched and says so. It never repairs (Chris, 2026-12-23): "sell and restock" does. Only an entry the core refuses (another copy of the instance included), a battleground the bot is not in, or a master on a flight path stops it, and the bot says why. (The core itself revives a ghost that is teleported into the instance its corpse lies in, as it does at the portal.)
- *  - Summon limits (Chris, 2026-12-25): a bot on the Wayfarer challenge comes only from Summon.WayfarerRange yards away or less, on the same map, since from farther it would be a free trip; a bot on the Exiled challenge does not come onto GM Island. CheckSummon is also handed to playerbots (TofuAutonomousAlt::SetSummonCheck), whose group invites bring a faraway bot along.
+ *  - Summon ("summon", stock action replaced): always teleports the bot to its master, in combat too (the bot stays in combat and goes on fighting), and dead or as a ghost without reviving it. What it was doing goes on where it lands: a fight, a job, an errand, a corpse run; on Stay and Guard the new place is its spot. A bot that steers a vehicle brings it along, unless a player sits in it, it is a player's mount, it is rooted, or he is on another map: then the bot leaves it. A bot in a seat that does not steer (a passenger, a gunner on a scripted flight, a fixed turret) is not touched and says so. It never repairs: "sell and restock" does. Only an entry the core refuses (another copy of the instance included), a battleground the bot is not in, or a master on a flight path stops it, and the bot says why. (The core itself revives a ghost that is teleported into the instance its corpse lies in, as it does at the portal.)
+ *  - Summon limits: a bot on the Wayfarer challenge comes only from Summon.WayfarerRange yards away or less, on the same map, since from farther it would be a free trip; a bot on the Exiled challenge does not come onto GM Island. CheckSummon is also handed to playerbots (TofuAutonomousAlt::SetSummonCheck), whose group invites bring a faraway bot along.
  *  - Ghosts: a dead own bot does nothing by itself: no release, no run to its corpse, no revival there, no graveyard teleport (stock "auto release", "find corpse", "revive from corpse", and "repop" are off; in a battleground all stock). Resurrections cast on it, a soulstone, and Reincarnation still work. It releases on "release" and when its master releases. As a ghost it follows its master when its movement mode is Follow (playerbots fork: FollowAction::CanDeadFollow). "release" on a living bot does nothing (stock switched it to stay).
- *  - "reclaim" (TofuBot's Revive at Corpse): one look, as a player clicking the button would, with the core's own reclaim check: a ghost at its body revives when its timer is done, else it says how long the timer still runs and the order is over; nothing revives it later (Chris, 2026-12-25). A ghost farther away runs to its body first, on every movement mode, but only while its master is alive; with a dead master it goes on following him. It never releases: that is "release". A ghost that has not moved on for STUCK_MS gives up. One report per command: "Revived at their bodies: x/y bots: a, b." and one line per reason; when no dead bot has released: "Nobody can revive at a corpse yet, press Release Spirit first: a, b." A movement command (IsMoveCommand) ends the run.
+ *  - "reclaim" (TofuBot's Revive at Corpse): one look, as a player clicking the button would, with the core's own reclaim check: a ghost at its body revives when its timer is done, else it says how long the timer still runs and the order is over; nothing revives it later. A ghost farther away runs to its body first, on every movement mode, but only while its master is alive; with a dead master it goes on following him. It never releases: that is "release". A ghost that has not moved on for STUCK_MS gives up. One report per command: "Revived at their bodies: x/y bots: a, b." and one line per reason; when no dead bot has released: "Nobody can revive at a corpse yet, press Release Spirit first: a, b." A movement command (IsMoveCommand) ends the run.
  * The actions and the strategy "dead" are added to the ten class registries on the first world tick, which replaces the stock creators. Random bots and selfbots keep stock.
  */
 
@@ -97,7 +97,7 @@ namespace
     std::string const CMD_RECLAIM = "reclaim";
     std::string const NOT_RELEASED = "Spirit not released"; // a result of "reclaim"
 
-    constexpr float ATTACK_LEASH = 100.0f;           // yards from the master (Chris, 2026-12-22)
+    constexpr float ATTACK_LEASH = 100.0f;           // yards from the master
     constexpr uint32 ORDER_CHECK_MS = 500;
     constexpr uint32 TARGET_GONE_MS = 3 * IN_MILLISECONDS;
     constexpr float PROGRESS_YARDS = 3.0f;
@@ -429,7 +429,7 @@ namespace
                 return false;
             }
 
-            // Only a vehicle it steers comes along. A passenger, or a gunner on a fixed turret or on a scripted flight, is left where it is (Chris, 2026-12-24): Leave Vehicle first.
+            // Only a vehicle it steers comes along. A passenger, or a gunner on a fixed turret or on a scripted flight, is left where it is: Leave Vehicle first.
             if (bot->GetVehicle() && !Steers(bot, botAI))
             {
                 TofuBotReport::Say(bot, "Did not come, it rides something it cannot steer");
@@ -684,7 +684,7 @@ namespace
     public:
         TofuReclaimJobAction(PlayerbotAI* botAI) : MovementAction(botAI, RECLAIM_JOB) {}
 
-        // True while the ghost runs to its body, so follow (below it) cannot call the bot back between two steps. At the body it looks once: it revives or says why not, and the order is over either way (Chris, 2026-12-25).
+        // True while the ghost runs to its body, so follow (below it) cannot call the bot back between two steps. At the body it looks once: it revives or says why not, and the order is over either way.
         bool Execute(Event /*event*/) override
         {
             ObjectGuid const guid = bot->GetGUID();
@@ -732,7 +732,7 @@ namespace
                 return true;
             }
 
-            // A ghost runs to its body only while its master lives; with a dead master it stays with him (Chris, 2026-12-25).
+            // A ghost runs to its body only while its master lives; with a dead master it stays with him.
             if (!botAI->GetMaster()->IsAlive())
             {
                 EndRun(guid, State::Failed, "Too far from its body", std::to_string(static_cast<uint32>(bot->GetExactDist(corpse))) + " yd");

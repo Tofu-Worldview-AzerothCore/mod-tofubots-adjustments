@@ -1,7 +1,7 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the automatic behaviors a player can turn off per bot (Chris, 2026-12-23): guild bank deposit, sell and restock, hearthstone sync, class spells, talent points, better gear, Rest Up, riding, looting, and loot rolls. Off stops only what happens by itself; the bot's commands still do it. No conf keys.
+ * mod-tofubots-adjustments (Tofu Worldview): the automatic behaviors a player can turn off per bot: guild bank deposit, sell and restock, hearthstone sync, class spells, talent points, better gear, Rest Up, riding, looting, and loot rolls. Off stops only what happens by itself; the bot's commands still do it. No conf keys.
  *
- * Most are on or off, on by default but for riding. Two are a choice of several (Chris, 2026-12-24): Equip Better Items (off, soulbound, traded, anything; soulbound by default) and Roll for Loot (upgrades, greedy, unneeding; upgrades by default). Only what differs from the default is stored, per bot (BotToggles.h): "auto off <key>", "auto on <key>" for one that starts off, and "auto pick <key>" with the option's word. Equip's Off is "auto off equip".
+ * Most are on or off, on by default but for riding. Two are a choice of several: Equip Better Items (off, soulbound, traded, anything; soulbound by default) and Roll for Loot (upgrades, greedy, unneeding; upgrades by default). Only what differs from the default is stored, per bot (BotToggles.h): "auto off <key>", "auto on <key>" for one that starts off, and "auto pick <key>" with the option's word. Equip's Off is "auto off equip".
  *
  * Gear handed over in a trade: when a player accepts a trade with one of his bots, the items on his side are noted by GUID, in memory; the note means something only once the item is in the bot's bags.
  *

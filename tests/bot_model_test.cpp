@@ -147,7 +147,7 @@ namespace
         state = In(Behavior::Default, Stance::Defensive);
         Expect(!Obey(state, Line("follow"), quiet).change, "Follow on a bot at rest changes no behavior");
 
-        // Summon moves the bot and ends nothing (Chris, 2026-12-24).
+        // Summon moves the bot and ends nothing.
         Obey(state, Line("fish"), quiet);
         Expect(!Obey(state, Line("summon"), fishing).change && state.task == Task::Fishing, "Summon leaves a task alone");
         Obey(state, Line("attack"), quiet);

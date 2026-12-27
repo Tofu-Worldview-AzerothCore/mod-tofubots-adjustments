@@ -6,7 +6,7 @@
  *   - Gathering bots mount on their own terms (when, and that they stay mounted while the master walks), but take what the table says while he rides (WantedMounts).
  *   - Strategy "tofu follow fly", on every bot in both engines: "tofu follow fly" takes off with a flying master and lands (the stock flight-flag step, which stock runs only inside its own movement actions), and "tofu follow glide" moves a bot over a master on the ground, to a far master on foot, or down to land. The glide is a straight spline of its own, because the core's follow would path along the ground; it stands in for stock "follow", just above its relevance, so commands, loot, and errands come first.
  *   - Its multiplier turns off stock "check mount state" for the bots the table decides for, "follow" while the bot glides, and spells and form changes of a bot riding in Travel Form, Ghost Wolf, or a flight form, which would drop the form.
- *   - "set mount <auto|ground|flying|form|foot>" (Chris, 2026-12-23) stores a bot's mount setting (toggle "mount", no row for Auto, the default). A fixed setting is kept while the master walks, also on Stay; the bot gets off to loot, eat, drink, heal, cure, work, and fight, not only to refresh buffs, and Ground, Form, and Foot stay down beside a flying master (TofuAutonomousAlt::StaysGrounded for the stock flight step).
+ *   - "set mount <auto|ground|flying|form|foot>" stores a bot's mount setting (toggle "mount", no row for Auto, the default). A fixed setting is kept while the master walks, also on Stay; the bot gets off to loot, eat, drink, heal, cure, work, and fight, not only to refresh buffs, and Ground, Form, and Foot stay down beside a flying master (TofuAutonomousAlt::StaysGrounded for the stock flight step).
  *   - When a fight starts, a bot leaves Ghost Wolf and flight forms (its spells do not work in them, and stock takes only mounts off); Travel and Aquatic Form: BotDruidForms.cpp.
  *
  * Keys TofuBotsAdjustments.Mount.Enable, .Log.
@@ -103,7 +103,7 @@ namespace
     constexpr uint32 LOG_REPEAT_MS = 30000;
     // A bot that got off for a spell it then could not cast stays on for this long.
     constexpr uint32 CAST_OFF_WAIT_MS = 30000;
-    // The catch-up distance: a riding bot rides on to a master on foot until it is this close (Chris).
+    // The catch-up distance: a riding bot rides on to a master on foot until it is this close.
     constexpr float CATCH_UP_DISTANCE = 10.0f;
     // A druid shifts to catch up with a master on foot only when it is this much farther from him than its formation slot is.
     constexpr float CATCH_UP_SLOT_MARGIN = 15.0f;

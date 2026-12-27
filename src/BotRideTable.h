@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): the riding table (Chris, 2026-12-21): what a bot rides, by how its master moves and how it moves itself. Every rule about mounts, travel forms, and flight beside a master is here; BotRiding.cpp reads the world into these types and carries the answer out.
+ * mod-tofubots-adjustments (Tofu Worldview): the riding table: what a bot rides, by how its master moves and how it moves itself. Every rule about mounts, travel forms, and flight beside a master is here; BotRiding.cpp reads the world into these types and carries the answer out.
  *
  * No game headers, so the whole table can be printed and tested outside the server (tests/ride_table_test.cpp).
  */

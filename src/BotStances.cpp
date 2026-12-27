@@ -1,14 +1,14 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): movement modes for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-19. Key TofuBotsAdjustments.Stances.Enable (read at startup).
+ * mod-tofubots-adjustments (Tofu Worldview): movement modes for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Key TofuBotsAdjustments.Stances.Enable (read at startup).
  *
  * TofuBot's movement buttons pick one mode; the stance (BotModel.h) is separate.
  *  - Follow (stock "follow") plus a reach check: strategy "tofu follow reach" (non-combat engine, on every bot through playerbots' NonCombatStrategies; acts only on own bots that follow). Every 2 s, while the bot is out of combat, follows, and is more than 15 yards from its master, it asks the path finder for a walkable path to him; master on another map, or no path (twice in a row), makes it unreachable: the bot stops, whispers once "I can't reach you from here, so I'm staying put. Summon me or come back.", and stock "follow" is 0 until a later check finds a path again (then it follows on its own and may whisper again the next time). Not checked while either is on a taxi, a transport, or a vehicle, while the master flies, or while the bot can fly.
  *  - Guard (new strategy "hold ground", both engines; off while the bot also has "follow", which the stock "follow" whisper adds): it holds its spot (The spot, below). Within LEASH yards of the spot it moves as stock lets it (steps up to melee, backs off to cast or shoot, dodges, walks to heal). Trigger "tofu hold ground return" walks it back: out of combat once it has stood still for HOME_WAIT_MS more than 2 yards off its spot (so a harvest or shopping job is not called back between two steps), in combat when it is more than LEASH + LEASH_SLACK yards off. Multiplier "tofu hold ground": no fleeing and no stock follow; no reach (melee, spell, heal, pull) or movement spell toward a target farther than LEASH plus that reach from the spot; past LEASH + LEASH_SLACK none of the bot's own movement (AI_MOVES), only the return. Attacks, loot, commands, and job actions are not touched.
  *  - Stay (the stock name "stay", so TofuBot's "co +stay" and "nc +stay" and the fishing loop keep working): the stock strategy plus multiplier "tofu full stay": for an own bot, the bot's own movement (AI_MOVES: fleeing, dodging, backing off, going behind, formation and random moves, walking to loot, stock follow, the dailies spread walk and the gathering pull), every reach (ReachTargetAction), and the movement spells (Charge, Intercept, Intervene, Feral Charge, Shadowstep, Blink, Disengage) are 0. Attacks still run, so it fights what is in reach or range, and it turns to face its target ("set facing"). Stock "move to position" (the walk back to the stay spot, which the fishing loop uses after its vendor trip) still runs, so a bot knocked off its spot returns to it (out of combat after the same HOME_WAIT_MS). Summon, commands, and the Tofu job actions still move it.
- *  - The spot (Guard and Stay, one per bot, in memory; Chris, 2026-12-21): where the bot stood when its master gave the command ("stay", or "nc" or "co" with "+stay" or "+hold ground", in a whisper, party, or raid chat; giving it again takes the spot again). It is also taken where the bot stands when a mode comes on without a heard command (a login, a feature), after a teleport while alive (a summon), after a map change, while on a boat or zeppelin, and when the bot stands still farther than playerbots' ReactDistance from it and is not on a profession job (BotTools.h). Stay keeps the stock "stay" position equal to it, because stock overwrites that position when a fight starts and clears it when the fight ends; a "stay" position someone else sets (summon, the fishing loop) becomes the spot.
+ *  - The spot (Guard and Stay, one per bot, in memory): where the bot stood when its master gave the command ("stay", or "nc" or "co" with "+stay" or "+hold ground", in a whisper, party, or raid chat; giving it again takes the spot again). It is also taken where the bot stands when a mode comes on without a heard command (a login, a feature), after a teleport while alive (a summon), after a map change, while on a boat or zeppelin, and when the bot stands still farther than playerbots' ReactDistance from it and is not on a profession job (BotTools.h). Stay keeps the stock "stay" position equal to it, because stock overwrites that position when a fight starts and clears it when the fight ends; a "stay" position someone else sets (summon, the fishing loop) becomes the spot.
  *  - Leftover movement: taking "follow" away does not end the core follow (MoveFollow) that the single formation started, and stock "stay" only stops the current step, so while a mode is on every core follow is cleared (every SPOT_CHECK_MS), and the command itself clears any movement.
- *  - The ready pose (Chris, 2026-12-24; looks only): a Guard bot that stands idle on its spot out of combat holds its weapon in the ready stance (UNIT_NPC_EMOTESTATE), and stops when it moves, fights, sits, casts, mounts, or works.
- *  - Report (Chris, 2026-12-23): after a stance or movement command each bot says what it is on now ("Stay."), folded into one line for all bots, or "Did not switch to Stay." when it is not on it within PRESS_LIMIT_MS. A line with an "@..." prefix gets no report.
+ *  - The ready pose (looks only): a Guard bot that stands idle on its spot out of combat holds its weapon in the ready stance (UNIT_NPC_EMOTESTATE), and stops when it moves, fights, sits, casts, mounts, or works.
+ *  - Report: after a stance or movement command each bot says what it is on now ("Stay."), folded into one line for all bots, or "Did not switch to Stay." when it is not on it within PRESS_LIMIT_MS. A line with an "@..." prefix gets no report.
  * Random bots and selfbots keep stock stay and follow. No playerbots file is edited: the strategy contexts are added to the ten class registries on the first world tick ("stay" replaces the stock creator).
  */
 
@@ -94,7 +94,7 @@ namespace
 
     std::string const UNREACHABLE_TEXT = "I can't reach you from here, so I'm staying put. Summon me or come back.";
 
-    constexpr float LEASH = 10.0f;              // Guard: yards from the spot (Chris, 2026-12-19)
+    constexpr float LEASH = 10.0f;              // Guard: yards from the spot
     constexpr float LEASH_SLACK = 3.0f;         // Guard: in combat it walks back, and stops its own moves, only past LEASH + this (no back and forth at the line)
     constexpr float HOME_MARGIN = 2.0f;         // Guard: out of combat it walks back when farther than this
     constexpr uint32 SPOT_CHECK_MS = 200;       // both modes: how often the spot and leftover movement are checked
@@ -249,7 +249,7 @@ namespace
 
     void CheckPress(Player* bot, PlayerbotAI* botAI); // below
 
-    // ---------------------------------------------------------------- the guard's ready pose (Chris, 2026-12-24)
+    // ---------------------------------------------------------------- the guard's ready pose
 
     // The combat stance animation for what the bot carries, and how the weapon is drawn for it.
     std::pair<uint32, SheathState> PoseOf(Player* bot)

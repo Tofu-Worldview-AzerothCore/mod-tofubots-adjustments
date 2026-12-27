@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): "revive party" (TofuBot's Revive via Spell or Item) for a player's own bots (altbots, class bots, autonomous alts while grouped with him). Chris, 2026-12-22.
+ * mod-tofubots-adjustments (Tofu Worldview): "revive party" (TofuBot's Revive via Spell or Item) for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
  * Whisper or party chat from the bot's master. Each bot revives the dead of its group within RANGE yards of itself, one after another, until nobody is left:
  *  - Who first: whoever can revive with a spell, then whoever can with an item, then everyone else; in each of the three, players before bots, then the nearest.
@@ -11,7 +11,7 @@
  *  - A dead bot that heard the order with its group joins in when it is revived.
  * It ends when no body is left, or when the bot cannot go on (then with the reason). One report per command, once all of them are done.
  *
- * A resurrection offered to a dead bot, by anyone, is accepted at once and whatever its timer says (Chris, 2026-12-25): every bot grouped with a real player, random bots included, outside battlegrounds and arenas. Stock answers through WorldSession::HandleResurrectResponseOpcode, which throws the offer away while the timer runs. Reviving at the corpse is "reclaim" (BotOrders.cpp).
+ * A resurrection offered to a dead bot, by anyone, is accepted at once and whatever its timer says: every bot grouped with a real player, random bots included, outside battlegrounds and arenas. Stock answers through WorldSession::HandleResurrectResponseOpcode, which throws the offer away while the timer runs. Reviving at the corpse is "reclaim" (BotOrders.cpp).
  *
  * It is a profession-style job (BotTools.h) and a Specialized task of the behavior model (Task::Reviving): one job at a time, any movement command, "stop action", or another job ends it, it waits while the bot fights, and a Stay or Guard bot walks back to its spot. Nothing here decides what interrupts it.
  *
@@ -87,7 +87,7 @@ namespace
     std::string const A_ACCEPT = "accept resurrect";       // stock action
     std::string const T_MEMBER_DEAD = "party member dead"; // stock trigger
 
-    constexpr float RANGE = 30.0f;            // yards from the bot to a body (Chris, 2026-12-22)
+    constexpr float RANGE = 30.0f;            // yards from the bot to a body
     constexpr float RANGE_MARGIN = 2.0f;      // stands this much inside the spell's range
     constexpr uint32 WAIT_MS = 500;           // between two looks while there is nothing to do
     constexpr uint32 CLAIM_MS = 5000;         // a claim its bot no longer renews lapses

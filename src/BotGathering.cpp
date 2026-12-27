@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments, gathering (Tofu Worldview): the Gathering job of a player's paladin bots (BotJobs.h; whispers "job gathering", "gathering on", "gathering off"), and Round Up, a task any of his bots can be ordered on ("round up"; Chris, 2026-12-24).
+ * mod-tofubots-adjustments, gathering (Tofu Worldview): the Gathering job of a player's paladin bots (BotJobs.h; whispers "job gathering", "gathering on", "gathering off"), and Round Up, a task any of his bots can be ordered on ("round up").
  *
  * Both:
  *   - Mount: out of combat and outdoors the bot mounts at once (instant cast, fastest flyer usable here, else ground; BotFollowCommon.h) and stays mounted while its master walks or dismounts.

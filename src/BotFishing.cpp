@@ -5,7 +5,7 @@
  * - "fish train" (TofuBot's Fish; playerbots splits the whisper at its last space, so this is "fish" with the parameter "train"): fishes and trains Fishing, hands off (toggle "fishing training", value "1"). One loop per bot checks, in order: Fishing and Auto-Fishing known; a pole (TofuBots::Tools: bags, own bank, guild bank, then a vendor); below 450 the next rank (to the nearest fishing trainer within Fishing.TrainRange; short of gold, to the nearest guild vault, else it asks its master); the bags (opens unlocked loot items such as junk boxes, then sells junk and deposits when fewer than 2 slots are free); and water (where it stands, its last spot, or the nearest shore within Fishing.WaterRange). At 450 it goes on as plain fish. Anything it cannot do ends it with the reason. Skill-ups and loot wake the loop at once.
  * - "fish": the same loop without the rank steps (value "fish"). Repeating it while the loop runs changes nothing.
  * "stop fishing" and the other stop commands (BotTools.cpp) end the loop: buff, cast, and trip at once, nothing else.
- * The loop is an override of the bot's stance and movement mode (Chris, 2026-12-22; BotTools.h): it changes no strategy, a movement command of the master (Follow included, also with the buff on) ends it, and afterwards the bot follows, or walks back to its Stay or Guard spot.
+ * The loop is an override of the bot's stance and movement mode (BotTools.h): it changes no strategy, a movement command of the master (Follow included, also with the buff on) ends it, and afterwards the bot follows, or walks back to its Stay or Guard spot.
  * While it fishes it holds a fishing pole (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"; a bot already holding a pole stores "0:0", put its best weapons back) and casts mod-autofish's Auto-Fishing (900020) again whenever the buff Fishing the Day Away... (900021) ends. While that record exists, the sale and deposit (the loop's bag trips, and mod-autonomous-altbots' own when the player opens a vendor or guild bank) skip the put-away weapons and every other weapon, shield, or off-hand item of common quality or better (TofuAutonomousAlt::SetHeldItemCheck), and multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon.
  * Trigger "tofu fishing restore" is part of Default, whatever ended the fishing: an own bot with a fishing pole or another profession tool in its main hand, in a fight or with no fishing or gathering under way, puts the stored weapons back, else its best weapon from its bags. It says nothing.
  *
@@ -495,7 +495,7 @@ namespace
 
     // ---------------------------------------------------------------- fish train: fish and learn each rank to 450
 
-    // The fishing loop runs for fish train and, since plain fish uses it too (Chris, 2026-12-18), for plain fish; TRAIN_TOGGLE says which. It ends at logout (OnPlayerLogout below) and at server start (TofuBots::Toggles::Load).
+    // The fishing loop runs for fish train and, since plain fish uses it too, for plain fish; TRAIN_TOGGLE says which. It ends at logout (OnPlayerLogout below) and at server start (TofuBots::Toggles::Load).
     bool LoopOn(Player* bot)
     {
         return bot && TofuBots::Toggles::IsOn(bot->GetGUID().GetCounter(), TRAIN_TOGGLE);
@@ -745,7 +745,7 @@ namespace
         return 0;
     }
 
-    // Whether a fishing trainer spawn within range (not hostile) lists the bot's next Fishing rank at all; levelNeeded gets the lowest level it asks for. The stock lists differ: Eastern Kingdoms and Kalimdor (98) stop at Artisan, Outland (99) at Master, Northrend (97) and the GM Island hub's Marlin Brackwater teach all six (core 020e207, read 2026-12-18).
+    // Whether a fishing trainer spawn within range (not hostile) lists the bot's next Fishing rank at all; levelNeeded gets the lowest level it asks for. The stock lists differ: Eastern Kingdoms and Kalimdor (98) stop at Artisan, Outland (99) at Master, Northrend (97) and the GM Island hub's Marlin Brackwater teach all six.
     bool NextRankTaughtInRange(Player* bot, float range, uint32& levelNeeded)
     {
         std::call_once(spawnCacheOnce, BuildSpawnCache);
@@ -786,7 +786,7 @@ namespace
         return false;
     }
 
-    // ---------------------------------------------------------------- the fish train loop (Chris, 2026-12-18)
+    // ---------------------------------------------------------------- the fish train loop
     //
     // One loop per bot while toggle "fishing training" is on, run by the bot's own AI every tick out of combat:
     //   1. Fishing skill and Auto-Fishing known, else stop and report.
@@ -795,7 +795,7 @@ namespace
     //      short -> to the nearest guild vault for the rest; no guild, no vault, or the bank refused -> ask the master for the gold (said once) and keep fishing,
     //      going as soon as its money covers it. A rank the trainer will not teach yet (level) is skipped.
     //   4. Open every lootable, unlocked item in the bags (junk boxes, clams); locked lockboxes stay shut. Fewer than BAG_MARGIN free slots -> sell junk at the
-    //      nearest vendor, deposit at the nearest guild vault within TrainRange, and fish on. Part of fishing (Chris, 2026-12-24), so the automatic behavior switches do not stop it.
+    //      nearest vendor, deposit at the nearest guild vault within TrainRange, and fish on. Part of fishing, so the automatic behavior switches do not stop it.
     //      Short afterwards, or neither in range -> it fishes on until its bags are completely full, tries once more, and only then stops and reports.
     //   5. Fishing: cast from where it stands when water is in reach, else walk to its last spot, else to the nearest shore with water within WaterRange; none -> stop and report.
     // A skill-up of Fishing and every looted item wake the loop at once; otherwise it checks every LOOP_CHECK_MS. A fight puts the weapons back on and the loop goes on after it.
@@ -1886,7 +1886,7 @@ public:
             std::lock_guard<std::mutex> guard(rearmLock);
             rearmFailed.erase(player->GetGUID());
         }
-        // Fishing ends with the session (Chris, 2026-12-24). The gear record stays, so the restore trigger puts its weapons back on at the next login.
+        // Fishing ends with the session. The gear record stays, so the restore trigger puts its weapons back on at the next login.
         if (LoopOn(player))
             SetLoopOff(player);
     }
