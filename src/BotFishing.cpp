@@ -91,8 +91,6 @@ namespace
 
     std::string const CMD_FISH = "fish";
     std::string const ACT_FISH = "tofu fish";
-    std::string const CMD_STOP = "stop fishing";
-    std::string const ACT_STOP = "tofu stop fishing";
     std::string const RESTORE = "tofu fishing restore";
     std::string const TRAIN = "tofu fishing train";                           // fish train: the loop (checks, trips, fishing)
     std::string const PARAM_TRAIN = "train";
@@ -1105,7 +1103,9 @@ namespace
             bool const own = IsFishingBot(bot, botAI);
             if (!HasStoredGear(bot) && !(own && IsTool(InHand(bot, EQUIPMENT_SLOT_MAINHAND))))
                 return false;
-            // It uses the tool now.
+            // It uses the tool now, for an order or beside its master (stock, off with Playerbots.EnableFishingWithMaster = 0).
+            if (!TofuBots::Tools::Fighting(bot) && botAI->HasStrategy("master fishing", BOT_STATE_NON_COMBAT))
+                return false;
             if (!TofuBots::Tools::Fighting(bot) && own && (LoopOn(bot) || TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Harvest)))
                 return false;
             std::lock_guard<std::mutex> guard(rearmLock);
@@ -1114,12 +1114,20 @@ namespace
         }
     };
 
+    // The line comes in: the buff, which would cast again, and the channel. Another spell goes on.
+    void ReelIn(Player* bot)
+    {
+        bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
+        if (Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL); channel && IsFishingRank(channel->GetSpellInfo()->Id))
+            bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+    }
+
     // Ends the loop with its buff, cast, and trip. The pole stays in its hand: Default takes it off. False when none ran.
     bool EndFishing(Player* bot)
     {
         if (!LoopOn(bot))
             return false;
-        bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
+        ReelIn(bot);
         if (!TofuBots::Tools::Fighting(bot)) // in a fight the loop waits, and the cast is no line
             bot->InterruptNonMeleeSpells(false);
         ForgetFishing(bot->GetGUID());
@@ -1130,7 +1138,7 @@ namespace
     }
 
     // TofuBots::Tools: a stop or movement command, or another profession job.
-    std::optional<TofuBots::Tools::Stopped> StopFishing(Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/)
+    std::optional<TofuBots::Tools::Stopped> StopFishing(Player* bot, PlayerbotAI* /*botAI*/)
     {
         std::string const what = LoopTrains(bot) ? "training Fishing" : "fishing";
         if (!EndFishing(bot))
@@ -1183,23 +1191,6 @@ namespace
         }
     };
 
-    class TofuStopFishingAction : public Action
-    {
-    public:
-        TofuStopFishingAction(PlayerbotAI* botAI) : Action(botAI, ACT_STOP) {}
-
-        bool Execute(Event event) override
-        {
-            if (!CommandingMaster(bot, botAI, event))
-                return false;
-            std::optional<TofuBots::Tools::Stopped> const stopped = StopFishing(bot, botAI, true);
-            if (stopped)
-                TofuBots::Tools::DropTrip(bot);
-            TofuBotReport::Say(bot, stopped ? "Stopped " + stopped->what : "Not fishing");
-            return true;
-        }
-    };
-
     class TofuFishingRestoreAction : public Action
     {
     public:
@@ -1207,8 +1198,10 @@ namespace
 
         bool Execute(Event /*event*/) override
         {
-            if (bot->HasAura(SPELL_FISHING_BUFF))
-                bot->RemoveAurasDueToSpell(SPELL_FISHING_BUFF);
+            ReelIn(bot);
+            // The core refuses a weapon swap now: the record stays, and it tries again at the next check.
+            if (bot->IsNonMeleeSpellCast(false) || bot->HasUnitState(UNIT_STATE_STUNNED) || bot->HasUnitFlag(UNIT_FLAG_DISARMED))
+                return false;
             // A fight keeps the fishing loop on: it goes on after it (the trigger leaves loop bots out of combat to the loop).
             bool const changed = Rearm(bot, botAI);
             std::lock_guard<std::mutex> guard(rearmLock);
@@ -1755,7 +1748,6 @@ namespace
         void InitTriggers(std::vector<TriggerNode*>& triggers) override
         {
             triggers.push_back(new TriggerNode(CMD_FISH, { NextAction(ACT_FISH, ACTION_PASSTHROUGH) }));
-            triggers.push_back(new TriggerNode(CMD_STOP, { NextAction(ACT_STOP, ACTION_PASSTHROUGH) }));
             triggers.push_back(new TriggerNode(RESTORE, { NextAction(RESTORE, ACTION_EMERGENCY + 5.0f) }));
             triggers.push_back(new TriggerNode(TRAIN, { NextAction(TRAIN, ACTION_MOVE + 9.0f) }));
         }
@@ -1781,7 +1773,6 @@ namespace
         TofuFishingTriggerContext()
         {
             creators[CMD_FISH] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_FISH); };
-            creators[CMD_STOP] = [](PlayerbotAI* botAI) -> Trigger* { return new ChatCommandTrigger(botAI, CMD_STOP); };
             creators[RESTORE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingRestoreTrigger(botAI); };
             creators[TRAIN] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuFishingTrainTrigger(botAI); };
         }
@@ -1793,7 +1784,6 @@ namespace
         TofuFishingActionContext()
         {
             creators[ACT_FISH] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishAction(botAI); };
-            creators[ACT_STOP] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopFishingAction(botAI); };
             creators[RESTORE] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingRestoreAction(botAI); };
             creators[TRAIN] = [](PlayerbotAI* botAI) -> Action* { return new TofuFishingTrainAction(botAI); };
         }

@@ -1106,7 +1106,7 @@ public:
         {
             registered = true;
             BuildCombines();
-            TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::GuildWork, { [](Player* bot) { return HasJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/) -> std::optional<TofuBots::Tools::Stopped>
+            TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::GuildWork, { [](Player* bot) { return HasJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* /*botAI*/) -> std::optional<TofuBots::Tools::Stopped>
             {
                 std::optional<GuildJob> const job = GetJob(bot->GetGUID());
                 if (!job)

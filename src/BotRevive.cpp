@@ -1172,7 +1172,7 @@ public:
         if (!registered)
         {
             registered = true;
-            TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::Revive, { [](Player* bot) { return HasJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/) -> std::optional<TofuBots::Tools::Stopped>
+            TofuBots::Tools::RegisterJob(TofuBots::Tools::Job::Revive, { [](Player* bot) { return HasJob(bot->GetGUID()); }, [](Player* bot, PlayerbotAI* /*botAI*/) -> std::optional<TofuBots::Tools::Stopped>
             {
                 std::optional<Job> const job = GetJob(bot->GetGUID());
                 if (!job)

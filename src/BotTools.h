@@ -42,8 +42,8 @@ namespace TofuBots::Tools
     {
         // The job holds the bot now: it moves by itself, stays out of fights, and does not follow, stay, or return to its spot. Any thread.
         bool (*running)(Player* bot) = nullptr;
-        // Ends the job and everything it left on the bot (paused jobs too); nothing when there was none. byCommand: "stop profession" and the like, not a movement command. Bot's thread.
-        std::optional<Stopped> (*stop)(Player* bot, PlayerbotAI* botAI, bool byCommand) = nullptr;
+        // Ends the job and everything it left on the bot (paused jobs too); nothing when there was none. It leaves the bot holding what it holds: Default takes a fishing pole off (BotFishing.cpp). Bot's thread.
+        std::optional<Stopped> (*stop)(Player* bot, PlayerbotAI* botAI) = nullptr;
         // What it does now is training: "stop training" ends it and "stop action" leaves it. nullptr: never. Any thread.
         bool (*training)(Player* bot) = nullptr;
         // A summon moved the bot: the job forgets places it would walk back to. nullptr: it has none. Bot's thread.

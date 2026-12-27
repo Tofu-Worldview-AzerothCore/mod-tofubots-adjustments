@@ -639,7 +639,7 @@ namespace
         Ctx::sharedActionContexts.Add(new TofuLootActionContext());
     }
 
-    std::optional<TofuBots::Tools::Stopped> StopLoot(Player* bot, PlayerbotAI* botAI, bool /*byCommand*/)
+    std::optional<TofuBots::Tools::Stopped> StopLoot(Player* bot, PlayerbotAI* botAI)
     {
         std::optional<Job> const job = Get(bot->GetGUID());
         if (!job)

@@ -248,15 +248,16 @@ Whisper or party chat from the bot's master (own bots only). A profession job (P
 
 - `fish train` (TofuBot's Fish): fishes and trains Fishing in one loop that checks, in order: it knows Fishing and Auto-Fishing (mod-autofish); it has a fishing pole (else a tool trip); below 450, the next rank at the nearest fishing trainer within `TrainRange` (short of gold, first the nearest guild vault, else it asks you and keeps fishing); it opens unlocked containers such as junk boxes and clams, and with fewer than 2 free bag slots it sells junk and deposits at the nearest vendor and guild vault within `TrainRange`, then fishes on (part of fishing, so the automatic behavior switches do not stop it; it never uses its own bank); when that frees nothing it fishes until its bags are completely full, tries once more, and only then stops; it fishes where it stands, at its last spot, or at the nearest shore within `WaterRange`. At 450 it says `Fishing is at 450, fishing on.` and goes on as `fish`. Anything it cannot do ends it with the reason.
 - `fish`: the same loop without the ranks.
-- `stop fishing` or `stop profession`: ends it and puts the weapons back; then, with a vendor or guild bank within `ServiceRange`, the bot sells its junk and deposits its items there, each only while that automatic behavior is on for it. A movement command ends it without that trip.
+- `stop fishing` and the other stop commands end it at once, line and buff included; so does a movement command.
+- Weapons: whatever ended the fishing, a bot with a fishing pole or another profession tool in its main hand puts the weapons it took off back on, without a word, once it is in Default or in a fight. With none recorded it takes the best weapon in its bags that Equip Better Items lets it wear; over a tool that is a real weapon too, only an upgrade. With no weapon it keeps the tool and looks again every 30 s.
 - While it fishes its put-away weapons are never sold or deposited. Attacked itself, it puts its weapons on, defends, and goes on fishing after the fight.
-- Logging the bot out or restarting the server ends it; its weapons go back on at the next login.
+- Logging the bot out or restarting the server ends it.
 
 ### Profession tools and jobs (`src/BotTools.cpp`, keys `TofuBotsAdjustments.Tools.*`)
 
 Every profession job (`train <profession>`, `fish`, `harvest`, `buy tools`, `train riding`, `buy mount`) runs over the bot's stance and movement mode: it moves by itself, does not follow, and stays out of fights except to defend itself; the master's attack commands still run. When it ends, the stance and movement mode go on, and a bot on Stay or Guard walks back to its spot. One job runs at a time: a new one ends the others.
 
-- `stop profession`: ends whatever job runs: `Stopped <what>.`, or `Not busy with a profession.` Follow, Stay, or Guard from you ends it too; a summon does not.
+- Stop commands are carried out on the bot's next update, before its AI and whatever that waits for: the task, its cast, channel, and walk end together, and the bot is in Default. `stop` ends any task and a fight; `stop profession` any job (`Stopped <what>.` or `Not busy with a profession.`); `stop training` or `train stop`, `stop fishing`, and `stop action` (every other job, a quest item or spell on order, Re-Buff, a craft) only their own, and leave a fight alone. Follow, Stay, or Guard from you ends a job too; a summon does not.
 - Tools: before it trains or fishes, the bot gets the tools of that profession from its bags, its own bank (taken directly), the guild bank (every tab its rank may take from, at the nearest vault), or a vendor within `SearchRange` yards on its map (gold it lacks from the guild bank); with none of them it stops and says why.
 - `buy tools` (TofuBot's Purchase Gathering Tools): the same for a Skinning Knife, Mining Pick, and Fishing Pole, each only when the bot has the skill: `Got tools (...)`, `Could not get a tool, <reason> (<item>)`, `Has every gathering tool it needs.`, `No gathering skill, so no tool to get.`
 - The jobs and `stop profession` need no key; `Tools.Enable` turns only `buy tools` on.
@@ -459,8 +460,7 @@ Copy `conf/mod_tofubots_adjustments.conf.dist` to `configs/modules/mod_tofubots_
 
 | Key | Default | Meaning |
 |---|---|---|
-| `TofuBotsAdjustments.Fishing.Enable` | 0 | The `fish` and `stop fishing` commands (read at startup to register) |
-| `TofuBotsAdjustments.Fishing.ServiceRange` | 50 | Yards to a vendor and a guild bank the bot visits after fishing (0 = off) |
+| `TofuBotsAdjustments.Fishing.Enable` | 0 | The `fish` command, and weapons in place of a pole or tool (read at startup to register) |
 | `TofuBotsAdjustments.Fishing.TrainRange` | 1500 | Yards to the guild vault and vendor for `fish` and `fish train`, and the fishing trainer for `fish train`, on the bot's map |
 | `TofuBotsAdjustments.Fishing.WaterRange` | 100 | Yards around the bot to look for fishable water for `fish` and `fish train` (20 to 300) |
 
@@ -518,7 +518,7 @@ All keys except `TofuBotSpells.*`, `Passive.Enable`, and `Stances.Enable` are re
 - `src/BotJobs.h`, `src/BotJobs.cpp`: jobs; `src/BotRoles.h`, `src/BotRoles.cpp`, `src/BotRoleTable.h`: roles, off-tanks, and off-healers (`role all` marks them, and the fork's formations place them); `src/BotEditor.cpp`: `.tofuedit`; `src/BotSpellbook.cpp`: `.tofuspell` and `selfcast`. Tests outside the server: `tests/`.
 - `src/BotResets.cpp`: daily, weekly, and monthly quest resets for online bots.
 - `src/BotBattlefield.cpp`: own bots accept the Wintergrasp war invite, and join the battle with their master when he joins from outside the zone.
-- `src/BotFishing.cpp`: `fish`, `fish train`, and `stop fishing`; `src/BotTools.h`, `src/BotTools.cpp`: what every profession job shares, tools, `buy tools`, and `stop profession`. `src/BotRideShop.cpp`: `train riding` and `buy mount`. `src/BotSkills.cpp`: `skills`.
+- `src/BotFishing.cpp`: `fish`, `fish train`, and taking a pole or tool out of the main hand; `src/BotTools.h`, `src/BotTools.cpp`: what every profession job shares, tools, `buy tools`, and every stop command. `src/BotRideShop.cpp`: `train riding` and `buy mount`. `src/BotSkills.cpp`: `skills`.
 - `src/BotProfessions.cpp`: `train <profession>`; `src/BotHarvest.cpp`: `harvest`; `src/BotPassive.cpp`: the Pacifist and Passive stances; `src/BotStances.cpp`: the Follow reach check, Guard, and Stay (`src/BotStances.h`: what they allow an errand); `src/BotMarkTag.cpp`: `mark` and `tag`.
 - `src/BotToggles.h`, `src/BotToggles.cpp`: per-character bot toggles (dailies, gathering, and the weapons a fishing bot put away), stored in `tofubots_bot_toggles`; rows of deleted characters go with the character and orphans are purged at startup.
 - `data/sql/db-characters/tofubots_adjustments_01_bot_toggles.sql`: the toggle table; `revert/`: its revert.

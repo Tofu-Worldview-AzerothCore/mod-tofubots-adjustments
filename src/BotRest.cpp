@@ -387,7 +387,7 @@ namespace
         Ctx::sharedActionContexts.Add(new TofuRestActionContext());
     }
 
-    std::optional<TofuBots::Tools::Stopped> StopRest(Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/)
+    std::optional<TofuBots::Tools::Stopped> StopRest(Player* bot, PlayerbotAI* /*botAI*/)
     {
         std::optional<Rest> const rest = Get(bot->GetGUID());
         if (!rest)

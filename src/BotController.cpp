@@ -956,7 +956,7 @@ namespace
     void Changed(Player* bot, Watch& watch, Task before, Change const& change, std::string const& detail)
     {
         if (before != Task::None && before != Task::Moment && watch.state.task != before)
-            watch.leftover[static_cast<size_t>(before)] = Runs(bot, before) && !(watch.live && taskHooks[static_cast<size_t>(before)].job); // live, a job ends itself (BotTools.h); what still runs then is its own end, such as the sell trip after "stop fishing"
+            watch.leftover[static_cast<size_t>(before)] = Runs(bot, before) && !(watch.live && taskHooks[static_cast<size_t>(before)].job); // live, a job ends itself (BotTools.h)
         watch.differsMs = 0;
         watch.differsTold = false;
         watch.leftoverMs = getMSTime();

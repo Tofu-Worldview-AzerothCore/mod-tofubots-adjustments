@@ -1856,7 +1856,7 @@ namespace
     }
 
     // TofuBots::Tools: ends training at once (no walk to the vault); nothing when it is not training.
-    std::optional<TofuBots::Tools::Stopped> StopTraining(Player* bot, PlayerbotAI* /*botAI*/, bool /*byCommand*/)
+    std::optional<TofuBots::Tools::Stopped> StopTraining(Player* bot, PlayerbotAI* /*botAI*/)
     {
         uint32 const low = bot->GetGUID().GetCounter();
         std::optional<TrainJob> const job = GetJob(bot->GetGUID());
@@ -1904,16 +1904,7 @@ namespace
             std::string const param = event.getParam();
             uint32 const low = bot->GetGUID().GetCounter();
             if (param == "stop")
-            {
-                if (std::optional<TofuBots::Tools::Stopped> const stopped = StopTraining(bot, botAI, true))
-                {
-                    TofuBots::Tools::DropTrip(bot);
-                    TofuBotReport::Say(bot, "Stopped " + stopped->what, stopped->detail);
-                }
-                else
-                    botAI->TellMaster("Not training.");
-                return true;
-            }
+                return true; // carried out before the bot reads it here (BotTools.cpp)
             Profession const* profession = FindProfession(param);
             if (!profession)
             {
