@@ -1,13 +1,16 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): families.
+ * mod-tofubots-adjustments (Tofu Worldview): families and one-way shares.
  *
- * A player who is no GM may bring along characters of his own account and of the accounts in his families, nobody else's. The playerbots fork asks Shares through TofuFamily.h for every login and every order.
- * An account can be in several families, and members of one family share nothing with those of another. Only the founder of a family asks accounts into it, and nobody is in one without having accepted, except when a GM adds an account.
- * A player who tries to add someone else's character asks that account: whoever plays on it gets a chat line and, with TofuBot, a popup, at once or 10 s after the next login. A bot can never answer.
- * GM accounts are in no family: a GM may add anyone, and a GM's characters are nobody's bots.
- * Account names are never shown. A member is named by the character it joined with.
+ * A player who is no GM may bring along characters of his own account, of the accounts in his families, and of accounts that share with him, nobody else's. The playerbots fork asks MayUse through TofuFamily.h for every login and every order.
+ * Family: everyone in it may use everyone's characters. An account can be in several, and members of one share nothing with those of another. Only the founder invites and removes accounts, and nobody is in one without having accepted, except when a GM adds an account.
+ * One-way share: one account may use all characters of another, not the other way round. The owner gives it, or accepts when he is asked. Either side can end it.
+ * A player who tries to add someone else's character asks that account for a one-way share: whoever plays on it gets a chat line and, with TofuBot, a popup, at once or 10 s after the next login. A bot can never answer.
+ * GM accounts are in no family and no share: a GM may add anyone, and a GM's characters are nobody's bots.
+ * Login names are never shown. An account shows as its highest character, or as its initial and number when it is in TofuBotsAdjustments.Family.ShortAccounts.
  *
- * Threads: the commands, the login hook, and WorldScript::OnUpdate run on the world thread. Shares is called from map threads, so the member lists have a lock.
+ * TofuBot's window asks with ".family window" on the core's addon command channel; the answers are hidden addon whispers with the prefix TofuFamily (SendWindow). In commands "#<account id>" stands for an account the window lists.
+ *
+ * Threads: the commands, the login hook, and WorldScript::OnUpdate run on the world thread. MayUse is called from map threads, so the families and shares have a lock.
  */
 
 #include "BotFamily.h"
@@ -17,6 +20,7 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CommandScript.h"
+#include "Config.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -24,6 +28,8 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "StringConvert.h"
+#include "Tokenize.h"
 #include "PlayerScript.h"
 #include "WorldPacket.h"
 #include "WorldScript.h"
@@ -41,26 +47,30 @@
 
 #include <algorithm>
 #include <cctype>
+#include <ctime>
 #include <map>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
 #include <unordered_map>
+#include <utility>
 
 using namespace Acore::ChatCommands;
 
 namespace
 {
-    char const* const ADDON_PREFIX = "TofuInvite";
+    char const* const ADDON_PREFIX = "TofuFamily";
     constexpr uint32 REQUEST_SECONDS = 7 * DAY;
     constexpr uint32 DECLINED_SECONDS = DAY;
     constexpr uint32 LOGIN_DELAY_MS = 10 * IN_MILLISECONDS; // the client's addons are loaded by then
-    constexpr uint32 CHECK_MS = IN_MILLISECONDS;
+    constexpr uint32 CHECK_MS = 250;
     constexpr uint32 PURGE_SECONDS = HOUR;
     constexpr std::size_t MAX_OPEN_REQUESTS = 10;
     constexpr std::size_t MAX_FOUNDED = 20;
     constexpr std::size_t MAX_NAME = 32;
+    constexpr std::size_t MAX_SHARES = 50; // that one account gives
     constexpr std::size_t MAX_LISTED = 5;
+    constexpr std::size_t ADDON_MAX = 240;
 
     struct Member
     {
@@ -82,16 +92,25 @@ namespace
         uint32 to = 0;
         ObjectGuid asker;
         ObjectGuid character;
-        uint32 family = 0; // 0: a new one
+        uint32 family = 0; // 0: a one-way share of the asked account's characters
         uint32 created = 0;
         bool declined = false;
     };
 
     std::map<uint32, Family> families; // written on the world thread under familyLock
+    std::map<std::pair<uint32, uint32>, uint32> shares; // owner and user, with the Unix time it began; written as families
     std::shared_mutex familyLock;
     std::map<std::pair<uint32, uint32>, Request> requests; // by asking and asked account
     std::set<std::pair<uint32, uint32>> blocks;            // account, whom it blocked
     std::unordered_map<ObjectGuid, uint32> greetings;      // players who logged in, with the ms left until their requests are shown
+    std::unordered_set<ObjectGuid> windows;                // players whose TofuBot window is sent at the next check
+
+    // What others see of an account.
+    struct Account
+    {
+        std::string label;
+        uint32 characters = 0;
+    };
 
     uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
@@ -129,13 +148,61 @@ namespace
         return name;
     }
 
-    // The character it joined with, or its highest one when that was deleted or moved to another account.
-    std::string NameOf(Member const& member)
+    // Parts of login names whose accounts show as initial and number, in lower case.
+    std::vector<std::string> ShortAccounts()
     {
-        if (sCharacterCache->GetCharacterAccountIdByGuid(member.face) == member.account)
-            return NameOf(member.face);
-        QueryResult const result = CharacterDatabase.Query("SELECT name FROM characters WHERE account = {} AND deleteDate IS NULL ORDER BY level DESC, guid LIMIT 1", member.account);
-        return result ? result->Fetch()[0].Get<std::string>() : "an account without characters";
+        std::string list = sConfigMgr->GetOption<std::string>("TofuBotsAdjustments.Family.ShortAccounts", "", false);
+        std::erase_if(list, [](unsigned char c) { return c == ' ' || c == '\t' || c == '"'; });
+        std::transform(list.begin(), list.end(), list.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        std::vector<std::string> parts;
+        for (std::string_view part : Acore::Tokenize(list, ',', false))
+            parts.emplace_back(part);
+        return parts;
+    }
+
+    // Two small queries by key for all of them together.
+    std::unordered_map<uint32, Account> Describe(std::set<uint32> const& accounts)
+    {
+        std::unordered_map<uint32, Account> described;
+        if (accounts.empty())
+            return described;
+        std::string ids;
+        for (uint32 account : accounts)
+        {
+            ids += (ids.empty() ? "" : ",") + std::to_string(account);
+            described[account];
+        }
+        if (QueryResult result = CharacterDatabase.Query("SELECT account, name FROM characters WHERE account IN ({}) AND deleteDate IS NULL ORDER BY level DESC, guid", ids))
+            do
+            {
+                Account& account = described[result->Fetch()[0].Get<uint32>()];
+                if (!account.characters++)
+                    account.label = result->Fetch()[1].Get<std::string>();
+            } while (result->NextRow());
+        std::vector<std::string> const parts = ShortAccounts();
+        if (!parts.empty())
+            if (QueryResult result = LoginDatabase.Query("SELECT id, username FROM account WHERE id IN ({})", ids))
+                do
+                {
+                    std::string const login = result->Fetch()[1].Get<std::string>();
+                    std::string lower = login;
+                    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (login.empty() || std::none_of(parts.begin(), parts.end(), [&](std::string const& part) { return lower.find(part) != std::string::npos; }))
+                        continue;
+                    std::size_t digits = login.size();
+                    while (digits > 1 && std::isdigit(static_cast<unsigned char>(login[digits - 1])))
+                        --digits;
+                    described[result->Fetch()[0].Get<uint32>()].label = login.substr(0, 1) + login.substr(digits);
+                } while (result->NextRow());
+        for (auto& [id, account] : described)
+            if (account.label.empty())
+                account.label = "an account without characters";
+        return described;
+    }
+
+    std::string LabelOf(uint32 account)
+    {
+        return Describe({ account })[account].label;
     }
 
     std::string JoinNames(std::vector<std::string> const& names)
@@ -153,6 +220,11 @@ namespace
     // At most MAX_LISTED names, then how many more.
     std::string MemberNames(Family const& family, uint32 without = 0)
     {
+        std::set<uint32> accounts;
+        for (Member const& member : family.members)
+            if (member.account != without)
+                accounts.insert(member.account);
+        auto const described = Describe(accounts);
         std::vector<std::string> names;
         std::size_t more = 0;
         for (Member const& member : family.members)
@@ -160,7 +232,7 @@ namespace
             if (member.account == without)
                 continue;
             if (names.size() < MAX_LISTED)
-                names.push_back(NameOf(member));
+                names.push_back(described.at(member.account).label);
             else
                 ++more;
         }
@@ -201,6 +273,21 @@ namespace
     bool IsValidName(std::string_view name)
     {
         return !name.empty() && name.size() <= MAX_NAME && std::all_of(name.begin(), name.end(), [](unsigned char c) { return c < 128 && (std::isalnum(c) || c == ' '); });
+    }
+
+    // ---- TofuBot's window
+
+    // The window of whoever plays on this account shows the change, when it is open.
+    void Changed(uint32 account)
+    {
+        if (Player* player = PersonOn(account))
+            SendAddon(player, "CH");
+    }
+
+    void Changed(Family const& family)
+    {
+        for (Member const& member : family.members)
+            Changed(member.account);
     }
 
     // ---- Changes, in memory at once and in the database behind it
@@ -258,14 +345,11 @@ namespace
         families.erase(id);
     }
 
-    // Takes an account out. The longest member follows a founder, and a family of one is none. False when the family is gone with it.
-    bool RemoveMember(Family& family, uint32 account)
+    // Takes an account out. The longest member follows a founder, and the family ends with its last one.
+    void RemoveMember(Family& family, uint32 account)
     {
-        if (family.members.size() <= 2)
-        {
-            Disband(family.id);
-            return false;
-        }
+        if (family.members.size() <= 1)
+            return Disband(family.id);
         CharacterDatabase.Execute("DELETE FROM tofubots_family_member WHERE family = {} AND account = {}", family.id, account);
         std::unique_lock<std::shared_mutex> const lock(familyLock);
         std::erase_if(family.members, [&](Member const& member) { return member.account == account; });
@@ -274,7 +358,22 @@ namespace
             family.founder = family.members.front().account;
             CharacterDatabase.Execute("UPDATE tofubots_family SET founder = {} WHERE id = {}", family.founder, family.id);
         }
-        return true;
+    }
+
+    void AddShare(uint32 owner, uint32 user)
+    {
+        CharacterDatabase.Execute("REPLACE INTO tofubots_share (owner, user, since) VALUES ({}, {}, {})", owner, user, Now());
+        LOG_INFO("module", "TofuBotsAdjustments: account {} shares its characters with account {}.", owner, user);
+        std::unique_lock<std::shared_mutex> const lock(familyLock);
+        shares[{ owner, user }] = Now();
+    }
+
+    void DropShare(uint32 owner, uint32 user)
+    {
+        CharacterDatabase.Execute("DELETE FROM tofubots_share WHERE owner = {} AND user = {}", owner, user);
+        LOG_INFO("module", "TofuBotsAdjustments: account {} no longer shares its characters with account {}.", owner, user);
+        std::unique_lock<std::shared_mutex> const lock(familyLock);
+        shares.erase({ owner, user });
     }
 
     // Logs out, or takes out of the group, every bot whose player may not have it any longer.
@@ -320,31 +419,39 @@ namespace
 
     // ---- Requests
 
-    // The popup of TofuBot and a chat line for anyone without it.
-    void Show(Player* player, Request const& request)
+    // What a request asks for. The popup sends it back, so a yes never counts for another request than the one that was read.
+    std::string TokenOf(Request const& request)
+    {
+        return std::to_string(request.created) + "-" + std::to_string(request.family);
+    }
+
+    // <asker>^<character asked for>^<family, empty for a one-way share>^<its members>^<token>, or nothing when it is no longer good.
+    std::string WireOf(Request const& request)
     {
         std::string const asker = NameOf(request.asker);
         std::string const character = NameOf(request.character);
-        if (asker.empty() || character.empty())
-            return;
         auto const family = families.find(request.family);
-        std::string text = asker + " wants to bring " + character + " along as a bot";
-        std::string wire = "FR" + asker + "^" + character;
-        if (family == families.end())
+        if (asker.empty() || character.empty() || (request.family && family == families.end()))
+            return "";
+        return asker + "^" + character + "^" + (request.family ? family->second.name + "^" + MemberNames(family->second) : "^") + "^" + TokenOf(request);
+    }
+
+    // The popup of TofuBot and chat lines for anyone without it.
+    void Show(Player* player, Request const& request)
+    {
+        std::string const wire = WireOf(request);
+        if (wire.empty())
+            return;
+        std::string const asker = NameOf(request.asker);
+        if (request.family)
         {
-            text += " and start a family with your account.";
-            wire += "^^";
+            Family const& family = families.at(request.family);
+            Tell(player, asker + " invites your account into the family " + family.name + ", with " + MemberNames(family) + ". Everyone in a family can play each other's characters as bots, and use, sell, or destroy what they carry. " + asker + " can invite more accounts later. You can leave at any time.");
         }
         else
-        {
-            std::string const names = MemberNames(family->second);
-            text += " and asks your account into the family " + family->second.name + ", with " + names + ".";
-            wire += "^" + family->second.name + "^" + names;
-        }
-        text += " Everyone in a family can play each other's characters as bots, and use, sell, or destroy what they carry. " + asker + " can ask more accounts into it later. You can leave at any time.";
-        Tell(player, text);
+            Tell(player, asker + " wants to bring " + NameOf(request.character) + " along as a bot. If you accept, " + asker + "'s account can play all characters of your account as bots, and use, sell, or destroy what they carry. You get no access to theirs, and you can stop it at any time.");
         Tell(player, "Type .family accept " + asker + ", .family decline " + asker + ", or .family block " + asker + ".");
-        SendAddon(player, wire);
+        SendAddon(player, "RQ" + wire);
     }
 
     void ShowOpenRequests(Player* player)
@@ -362,36 +469,38 @@ namespace
         for (auto& [key, request] : requests)
             if (request.to == account && !request.declined && !blocks.contains({ account, request.from }) && SameText(NameOf(request.asker), asker))
                 return &request;
-        Tell(player, "There is no family request from " + asker + ".");
+        Tell(player, "There is no request from " + asker + ".");
         return nullptr;
-    }
-
-    // "<asker> and <asked>", with a number when another family has that name.
-    std::string NewName(Request const& request)
-    {
-        std::string const base = NameOf(request.asker) + " and " + NameOf(request.character);
-        std::string name = base;
-        for (uint32 i = 2; FindFamily(name); ++i)
-            name = base + " " + std::to_string(i);
-        return name;
     }
 
     void Accept(Player* player, Request const request)
     {
         DropRequest(request.from, request.to);
         std::string const asker = NameOf(request.asker);
-        auto it = families.find(request.family);
+        SendAddon(player, "RX" + asker);
+        auto const it = families.find(request.family);
         bool const lost = request.family && (it == families.end() || it->second.founder != request.from);
         if (asker.empty() || lost || IsGameMaster(request.from) || IsGameMaster(request.to))
             return Tell(player, "That request is no longer good.");
-        Member const joining{ request.to, player->GetGUID() };
-        Family& family = request.family ? it->second : Create(NewName(request), { request.from, request.asker });
-        if (IsMember(family, request.to))
-            return Tell(player, "You are already in " + family.name + ".");
-        AddMember(family, joining);
-        LOG_INFO("module", "TofuBotsAdjustments: account {} joined family {} ({}), asked by account {}.", request.to, family.id, family.name, request.from);
-        Tell(player, "You are now in the family " + family.name + ", with " + MemberNames(family, request.to) + ".");
-        TellFamily(family, player->GetName() + " joined your family " + family.name + ". You can now bring each other's characters along as bots.", request.to);
+        if (!request.family)
+        {
+            AddShare(request.to, request.from);
+            Tell(player, asker + "'s account can now bring your characters along as bots. Undo it with .family stop " + asker + ".");
+            Tell(PersonOn(request.from), player->GetName() + " said yes. You can now bring the characters of that account along as bots.");
+        }
+        else if (IsMember(it->second, request.to))
+            Tell(player, "You are already in " + it->second.name + ".");
+        else
+        {
+            Family& family = it->second;
+            AddMember(family, { request.to, player->GetGUID() });
+            LOG_INFO("module", "TofuBotsAdjustments: account {} joined family {} ({}), asked by account {}.", request.to, family.id, family.name, request.from);
+            Tell(player, "You are now in the family " + family.name + ", with " + MemberNames(family, request.to) + ".");
+            TellFamily(family, player->GetName() + " joined your family " + family.name + ". You can now bring each other's characters along as bots.", request.to);
+            Changed(family);
+        }
+        Changed(request.from);
+        Changed(request.to);
     }
 
     // The family a member names in a command.
@@ -413,8 +522,23 @@ namespace
         return family;
     }
 
+    // The account of a character, or the account the window named with "#<id>": then the name becomes its label and there is no character.
     uint32 AccountOfCharacter(Player* player, std::string& name, ObjectGuid& guid)
     {
+        if (name.starts_with('#'))
+        {
+            uint32 const id = Acore::StringTo<uint32>(std::string_view(name).substr(1)).value_or(0);
+            bool const gm = player->GetSession()->GetSecurity() >= SEC_GAMEMASTER;
+            uint32 const own = player->GetSession()->GetAccountId();
+            bool const known = shares.contains({ id, own }) || shares.contains({ own, id }) || requests.contains({ own, id }) || std::any_of(families.begin(), families.end(), [&](auto const& entry) { return IsMember(entry.second, id) && (gm || IsMember(entry.second, own)); }) || (gm && std::any_of(shares.begin(), shares.end(), [&](auto const& entry) { return entry.first.first == id || entry.first.second == id; }));
+            if (!id || !known)
+            {
+                Tell(player, "That account is no longer on your list.");
+                return 0;
+            }
+            name = LabelOf(id);
+            return id;
+        }
         guid = normalizePlayerName(name) ? sCharacterCache->GetCharacterGuidByName(name) : ObjectGuid::Empty;
         uint32 const account = guid ? sCharacterCache->GetCharacterAccountIdByGuid(guid) : 0;
         if (!account)
@@ -422,9 +546,19 @@ namespace
         return account;
     }
 
+    // Bots, class bots, and GMs are in no family and no share. One answer for all of them, so nobody learns who is a GM or a bot.
+    bool IsPlayerAccount(uint32 account)
+    {
+        return account && !sPlayerbotAIConfig.IsInRandomAccountList(account) && !sRandomPlayerbotMgr.IsAddClassAccount(account) && !IsGameMaster(account);
+    }
+
     void Load()
     {
         std::unique_lock<std::shared_mutex> const lock(familyLock);
+        if (QueryResult result = CharacterDatabase.Query("SELECT owner, user, since FROM tofubots_share"))
+            do
+                shares[{ result->Fetch()[0].Get<uint32>(), result->Fetch()[1].Get<uint32>() }] = result->Fetch()[2].Get<uint32>();
+            while (result->NextRow());
         if (QueryResult result = CharacterDatabase.Query("SELECT id, name, founder FROM tofubots_family"))
             do
             {
@@ -474,6 +608,129 @@ namespace
         }
     }
 
+    // Saves a new request and shows it to whoever plays on the asked account. False, and said so, when one may not be made now.
+    bool Send(Player* player, uint32 to, ObjectGuid character, uint32 family)
+    {
+        uint32 const from = player->GetSession()->GetAccountId();
+        std::string const name = NameOf(character);
+        PurgeRequests();
+        if (auto const it = requests.find({ from, to }); it != requests.end())
+        {
+            if (!it->second.declined)
+                Tell(player, "You have already asked " + name + "'s player. The request is open for 7 days; take it back with .family cancel " + name + ".");
+            else
+            {
+                uint32 const hours = (it->second.created + DECLINED_SECONDS - Now() + HOUR - 1) / HOUR;
+                Tell(player, name + "'s player said no. You can ask again in " + std::to_string(hours) + (hours == 1 ? " hour." : " hours."));
+            }
+            return false;
+        }
+        if (std::count_if(requests.begin(), requests.end(), [&](auto const& entry) { return entry.second.from == from && !entry.second.declined; }) >= static_cast<std::ptrdiff_t>(MAX_OPEN_REQUESTS))
+        {
+            Tell(player, "You have " + std::to_string(MAX_OPEN_REQUESTS) + " open requests. Wait for an answer first.");
+            return false;
+        }
+        Request request;
+        request.from = from;
+        request.to = to;
+        request.asker = player->GetGUID();
+        request.character = character;
+        request.family = family;
+        request.created = Now();
+        SaveRequest(request);
+        Changed(from);
+        // A blocked player gets the same answer as everyone else.
+        if (!blocks.contains({ to, from }))
+            if (Player* asked = PersonOn(to))
+            {
+                Show(asked, request);
+                Changed(to);
+            }
+        return true;
+    }
+
+    void SendPacked(Player* player, std::string const& kind, std::vector<std::string> const& entries)
+    {
+        std::string body;
+        for (std::string const& entry : entries)
+        {
+            if (!body.empty() && body.size() + entry.size() + 1 > ADDON_MAX)
+            {
+                SendAddon(player, body);
+                body.clear();
+            }
+            body += (body.empty() ? kind : std::string("~")) + entry;
+        }
+        if (!body.empty())
+            SendAddon(player, body);
+    }
+
+    std::string DayOf(uint32 time)
+    {
+        std::time_t const when = time;
+        std::tm const day = Acore::Time::TimeBreakdown(when);
+        char text[32];
+        std::strftime(text, sizeof(text), "%d %b %Y", &day);
+        return text;
+    }
+
+    // Everything TofuBot's window shows. Kinds: WB<own label>^<1 for a GM>, WF families, WM their accounts, WS shares, WI requests to him, WO his own, WE the end. A GM gets every family and every share.
+    void SendWindow(Player* player)
+    {
+        uint32 const own = player->GetSession()->GetAccountId();
+        bool const gm = player->GetSession()->GetSecurity() >= SEC_GAMEMASTER;
+        PurgeRequests();
+        std::set<uint32> accounts{ own };
+        for (auto const& [id, family] : families)
+            if (gm || IsMember(family, own))
+                for (Member const& member : family.members)
+                    accounts.insert(member.account);
+        for (auto const& [key, since] : shares)
+            if (gm || key.first == own || key.second == own)
+            {
+                accounts.insert(key.first);
+                accounts.insert(key.second);
+            }
+        auto const described = Describe(accounts);
+        std::vector<std::string> familyRows, memberRows, shareRows, incoming, outgoing;
+        for (auto const& [id, family] : families)
+        {
+            if (!gm && !IsMember(family, own))
+                continue;
+            familyRows.push_back(std::to_string(id) + "^" + family.name + "^" + (family.founder == own ? "1" : "0") + "^" + std::to_string(family.members.size()));
+            for (Member const& member : family.members)
+            {
+                Account const& account = described.at(member.account);
+                memberRows.push_back(std::to_string(id) + "^" + std::to_string(member.account) + "^" + account.label + "^" + std::to_string(account.characters) + "^" + (member.account == family.founder ? "1" : "0") + "^" + (member.account == own ? "1" : "0") + "^" + NameOf(member.face));
+            }
+        }
+        for (auto const& [key, since] : shares)
+            if (gm || key.first == own || key.second == own)
+                shareRows.push_back(std::to_string(key.first) + "^" + described.at(key.first).label + "^" + std::to_string(key.second) + "^" + described.at(key.second).label + "^" + std::to_string(described.at(key.first).characters) + "^" + DayOf(since) + "^" + (key.first == own ? "1" : "0"));
+        for (auto const& [key, request] : requests)
+        {
+            if (request.declined)
+                continue;
+            if (request.to == own && !blocks.contains({ own, request.from }))
+            {
+                if (std::string const wire = WireOf(request); !wire.empty())
+                    incoming.push_back(wire);
+            }
+            else if (request.from == own)
+            {
+                auto const family = families.find(request.family);
+                outgoing.push_back(std::to_string(request.to) + "^" + NameOf(request.character) + "^" + (family == families.end() ? "" : family->second.name));
+            }
+        }
+        SendAddon(player, "WB" + described.at(own).label + "^" + (gm ? "1" : "0"));
+        SendPacked(player, "WF", familyRows);
+        SendPacked(player, "WM", memberRows);
+        SendPacked(player, "WS", shareRows);
+        SendPacked(player, "WI", incoming);
+        SendPacked(player, "WO", outgoing);
+        SendAddon(player, "WE");
+    }
+
     Player* Asker(ChatHandler* handler)
     {
         Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
@@ -483,12 +740,12 @@ namespace
 
 namespace TofuBots::Family
 {
-    bool Shares(uint32 account, uint32 other)
+    bool MayUse(uint32 owner, uint32 user)
     {
-        if (account == other)
+        if (owner == user)
             return false;
         std::shared_lock<std::shared_mutex> const lock(familyLock);
-        return std::any_of(families.begin(), families.end(), [&](auto const& entry) { return IsMember(entry.second, account) && IsMember(entry.second, other); });
+        return shares.contains({ owner, user }) || std::any_of(families.begin(), families.end(), [&](auto const& entry) { return IsMember(entry.second, owner) && IsMember(entry.second, user); });
     }
 
     std::unordered_set<uint32> AccountsWith(uint32 account)
@@ -502,64 +759,30 @@ namespace TofuBots::Family
         return accounts;
     }
 
-    std::vector<std::string> FoundedBy(uint32 account)
+    std::unordered_set<uint32> SharedWith(uint32 user)
     {
-        std::vector<std::string> names;
-        for (auto const& [id, family] : families)
-            if (family.founder == account)
-                names.push_back(family.name);
-        return names;
+        std::unordered_set<uint32> accounts;
+        for (auto const& [key, since] : shares)
+            if (key.second == user)
+                accounts.insert(key.first);
+        return accounts;
     }
 
-    void Ask(Player* player, ObjectGuid character, std::string_view familyName)
+    void AskToUse(Player* player, ObjectGuid character)
     {
         uint32 const from = player->GetSession()->GetAccountId();
         uint32 const to = sCharacterCache->GetCharacterAccountIdByGuid(character);
         std::string const name = NameOf(character);
         if (player->GetSession()->GetSecurity() >= SEC_GAMEMASTER)
-            return Tell(player, "A GM can add anyone and needs no family.");
+            return Tell(player, "A GM can add anyone and needs no share.");
         if (from == to)
             return Tell(player, name + " is on your own account.");
-        // One answer for all of these, so nobody learns which characters belong to a GM or a bot.
-        if (!to || name.empty() || sPlayerbotAIConfig.IsInRandomAccountList(to) || sRandomPlayerbotMgr.IsAddClassAccount(to) || IsGameMaster(to))
+        if (name.empty() || !IsPlayerAccount(to))
             return Tell(player, "That character cannot be added.");
-
-        ::Family* family = nullptr;
-        if (!Trim(familyName).empty())
-        {
-            family = OwnFamily(player, familyName, true);
-            if (!family)
-                return;
-            if (IsMember(*family, to))
-                return Tell(player, name + "'s account is already in " + family->name + ".");
-        }
-        else if (Shares(from, to))
-            return Tell(player, name + "'s account is already in a family with you.");
-
-        PurgeRequests();
-        if (auto const it = requests.find({ from, to }); it != requests.end())
-        {
-            if (!it->second.declined)
-                return Tell(player, "You have already asked " + name + "'s player. The request is open for 7 days.");
-            uint32 const hours = (it->second.created + DECLINED_SECONDS - Now()) / HOUR + 1;
-            return Tell(player, name + "'s player said no. You can ask again in " + std::to_string(hours) + (hours == 1 ? " hour." : " hours."));
-        }
-        if (std::count_if(requests.begin(), requests.end(), [&](auto const& entry) { return entry.second.from == from && !entry.second.declined; }) >= static_cast<std::ptrdiff_t>(MAX_OPEN_REQUESTS))
-            return Tell(player, "You have " + std::to_string(MAX_OPEN_REQUESTS) + " open family requests. Wait for an answer first.");
-
-        Request request;
-        request.from = from;
-        request.to = to;
-        request.asker = player->GetGUID();
-        request.character = character;
-        request.family = family ? family->id : 0;
-        request.created = Now();
-        SaveRequest(request);
-        // A blocked player gets the same answer as everyone else.
-        Tell(player, name + " belongs to another player, who has been asked. " + name + " can come along once they accept.");
-        if (!blocks.contains({ to, from }))
-            if (Player* asked = PersonOn(to))
-                Show(asked, request);
+        if (MayUse(to, from))
+            return Tell(player, "You can already bring " + name + " along.");
+        if (Send(player, to, character, 0))
+            Tell(player, name + " belongs to another player, who has been asked. " + name + " can come along once they accept.");
     }
 }
 
@@ -574,8 +797,14 @@ public:
         {
             { "", HandleList, SEC_PLAYER, Console::No },
             { "list", HandleList, SEC_PLAYER, Console::No },
+            { "window", HandleWindow, SEC_PLAYER, Console::No },
             { "create", HandleCreate, SEC_PLAYER, Console::No },
+            { "invite", HandleInvite, SEC_PLAYER, Console::No },
             { "ask", HandleAsk, SEC_PLAYER, Console::No },
+            { "cancel", HandleCancel, SEC_PLAYER, Console::No },
+            { "share", HandleShare, SEC_PLAYER, Console::No },
+            { "stop", HandleStop, SEC_PLAYER, Console::No },
+            { "giveup", HandleGiveUp, SEC_PLAYER, Console::No },
             { "accept", HandleAccept, SEC_PLAYER, Console::No },
             { "decline", HandleDecline, SEC_PLAYER, Console::No },
             { "block", HandleBlock, SEC_PLAYER, Console::No },
@@ -584,12 +813,20 @@ public:
             { "remove", HandleRemove, SEC_PLAYER, Console::No },
             { "disband", HandleDisband, SEC_PLAYER, Console::No },
             { "add", HandleAdd, SEC_GAMEMASTER, Console::No },
+            { "end", HandleEnd, SEC_GAMEMASTER, Console::No },
         };
         static ChatCommandTable commandTable =
         {
             { "family", familyTable },
         };
         return commandTable;
+    }
+
+    static bool HandleWindow(ChatHandler* handler)
+    {
+        if (Player* player = Asker(handler))
+            windows.insert(player->GetGUID());
+        return true;
     }
 
     static bool HandleList(ChatHandler* handler)
@@ -605,13 +842,32 @@ public:
             if (!gm && !IsMember(family, account))
                 continue;
             any = true;
+            std::set<uint32> accounts;
+            for (Member const& member : family.members)
+                accounts.insert(member.account);
+            auto const described = Describe(accounts);
             std::vector<std::string> names;
             for (Member const& member : family.members)
-                names.push_back((member.account == account ? "you" : NameOf(member)) + (member.account == family.founder ? " (founder)" : ""));
-            Tell(player, family.name + ": " + JoinNames(names) + ".");
+                names.push_back((member.account == account ? "you" : described.at(member.account).label) + (member.account == family.founder ? " (founder)" : ""));
+            Tell(player, "Family " + family.name + ": " + JoinNames(names) + ".");
+        }
+        std::set<uint32> sharing;
+        for (auto const& [key, since] : shares)
+            if (gm || key.first == account || key.second == account)
+            {
+                sharing.insert(key.first);
+                sharing.insert(key.second);
+            }
+        auto const described = Describe(sharing);
+        for (auto const& [key, since] : shares)
+        {
+            if (!gm && key.first != account && key.second != account)
+                continue;
+            any = true;
+            Tell(player, (key.second == account ? "You" : described.at(key.second).label) + " can use " + (key.first == account ? "your characters." : "the characters of " + described.at(key.first).label + "."));
         }
         if (!any)
-            Tell(player, "You are in no family. Start one with .family create <name>, or ask someone with .family ask <character>.");
+            Tell(player, "You are in no family and share with nobody. Found a family with .family create <name>, or ask to use someone's characters with .family ask <character>.");
         PurgeRequests();
         for (auto const& [key, request] : requests)
             if (request.from == account && !request.declined)
@@ -633,30 +889,148 @@ public:
             Tell(player, "Type .family create <name>. A name has up to 32 letters, digits, and spaces.");
         else if (FindFamily(name))
             Tell(player, "There is already a family called " + name + ".");
-        else if (TofuBots::Family::FoundedBy(account).size() >= MAX_FOUNDED)
+        else if (static_cast<std::size_t>(std::count_if(families.begin(), families.end(), [&](auto const& entry) { return entry.second.founder == account; })) >= MAX_FOUNDED)
             Tell(player, "You have founded " + std::to_string(MAX_FOUNDED) + " families, which is the most.");
         else
         {
             Create(name, { account, player->GetGUID() });
-            Tell(player, "You founded the family " + name + ". Ask someone into it with .family ask <character> " + name + ".");
+            Tell(player, "You founded the family " + name + ". Invite someone with .family invite <character> " + name + ".");
+            Changed(account);
         }
         return true;
     }
 
-    static bool HandleAsk(ChatHandler* handler, std::string name, Tail family)
+    static bool HandleInvite(ChatHandler* handler, std::string name, Tail text)
     {
         Player* player = Asker(handler);
+        ::Family* family = player ? OwnFamily(player, text, true) : nullptr;
         ObjectGuid guid;
-        if (player && AccountOfCharacter(player, name, guid))
-            TofuBots::Family::Ask(player, guid, family);
+        uint32 const to = family ? AccountOfCharacter(player, name, guid) : 0;
+        if (!to)
+            return true;
+        if (player->GetSession()->GetSecurity() >= SEC_GAMEMASTER)
+            Tell(player, "A GM puts an account in with .family add " + name + " " + family->name + ".");
+        else if (IsMember(*family, to))
+            Tell(player, name + "'s account is already in " + family->name + ".");
+        else if (!guid || !IsPlayerAccount(to))
+            Tell(player, "That character's account cannot join.");
+        else if (Send(player, to, guid, family->id))
+            Tell(player, name + "'s player has been invited into " + family->name + ".");
         return true;
     }
 
-    static bool HandleAccept(ChatHandler* handler, std::string asker)
+    static bool HandleAsk(ChatHandler* handler, std::string name)
     {
-        if (Player* player = Asker(handler))
-            if (Request* request = FindRequest(player, asker))
-                Accept(player, *request);
+        Player* player = Asker(handler);
+        ObjectGuid guid;
+        if (player && AccountOfCharacter(player, name, guid) && guid)
+            TofuBots::Family::AskToUse(player, guid);
+        return true;
+    }
+
+    static bool HandleCancel(ChatHandler* handler, std::string name)
+    {
+        Player* player = Asker(handler);
+        ObjectGuid guid;
+        uint32 const to = player ? AccountOfCharacter(player, name, guid) : 0;
+        if (!to)
+            return true;
+        uint32 const from = player->GetSession()->GetAccountId();
+        auto const it = requests.find({ from, to });
+        if (it == requests.end() || it->second.declined)
+        {
+            Tell(player, "You have no open request to " + name + "'s player.");
+            return true;
+        }
+        std::string const asker = NameOf(it->second.asker);
+        std::string const character = NameOf(it->second.character);
+        DropRequest(from, to);
+        Tell(player, "You took back your request to the player of " + character + ".");
+        if (Player* asked = PersonOn(to))
+            SendAddon(asked, "RX" + asker);
+        Changed(from);
+        Changed(to);
+        return true;
+    }
+
+    // The owner lets another account use all his characters. He decides about his own, so nobody has to be asked.
+    static bool HandleShare(ChatHandler* handler, std::string name)
+    {
+        Player* player = Asker(handler);
+        ObjectGuid guid;
+        uint32 const user = player ? AccountOfCharacter(player, name, guid) : 0;
+        if (!user)
+            return true;
+        uint32 const owner = player->GetSession()->GetAccountId();
+        if (player->GetSession()->GetSecurity() >= SEC_GAMEMASTER || !IsPlayerAccount(user))
+            Tell(player, "You cannot share with that account.");
+        else if (user == owner)
+            Tell(player, name + " is on your own account.");
+        else if (shares.contains({ owner, user }))
+            Tell(player, name + "'s account can already use your characters.");
+        else if (static_cast<std::size_t>(std::count_if(shares.begin(), shares.end(), [&](auto const& entry) { return entry.first.first == owner; })) >= MAX_SHARES)
+            Tell(player, "You share with " + std::to_string(MAX_SHARES) + " accounts, which is the most.");
+        else
+        {
+            AddShare(owner, user);
+            // The request it answers, if there was one.
+            if (auto const it = requests.find({ user, owner }); it != requests.end() && !it->second.family)
+            {
+                SendAddon(player, "RX" + NameOf(it->second.asker));
+                DropRequest(user, owner);
+            }
+            Tell(player, name + "'s account can now bring your characters along as bots. Undo it with .family stop " + name + ".");
+            if (!blocks.contains({ user, owner }))
+                Tell(PersonOn(user), player->GetName() + " shares the characters of that account with you. You can now bring them along as bots.");
+            Changed(owner);
+            Changed(user);
+        }
+        return true;
+    }
+
+    static bool HandleStop(ChatHandler* handler, std::string name)
+    {
+        Player* player = Asker(handler);
+        ObjectGuid guid;
+        if (uint32 const user = player ? AccountOfCharacter(player, name, guid) : 0)
+            EndShare(player, player->GetSession()->GetAccountId(), user, name + "'s account can no longer use your characters.", "You do not share your characters with " + name + "'s account.");
+        return true;
+    }
+
+    static bool HandleGiveUp(ChatHandler* handler, std::string name)
+    {
+        Player* player = Asker(handler);
+        ObjectGuid guid;
+        if (uint32 const owner = player ? AccountOfCharacter(player, name, guid) : 0)
+            EndShare(player, owner, player->GetSession()->GetAccountId(), "You gave up the characters of " + name + "'s account.", name + "'s account does not share its characters with you.");
+        return true;
+    }
+
+    static bool HandleEnd(ChatHandler* handler, std::string ownerName, std::string userName)
+    {
+        Player* player = Asker(handler);
+        ObjectGuid guid;
+        uint32 const owner = player ? AccountOfCharacter(player, ownerName, guid) : 0;
+        uint32 const user = owner ? AccountOfCharacter(player, userName, guid) : 0;
+        if (user)
+            EndShare(player, owner, user, userName + "'s account can no longer use the characters of " + ownerName + "'s.", ownerName + "'s account does not share its characters with " + userName + "'s.");
+        return true;
+    }
+
+    // The popup adds the token of the request it showed.
+    static bool HandleAccept(ChatHandler* handler, std::string asker, Optional<std::string> token)
+    {
+        Player* player = Asker(handler);
+        Request* request = player ? FindRequest(player, asker) : nullptr;
+        if (!request)
+            return true;
+        if (token && *token != TokenOf(*request))
+        {
+            Tell(player, "That request has changed. Read it again before you answer.");
+            Show(player, *request);
+            return true;
+        }
+        Accept(player, *request);
         return true;
     }
 
@@ -670,8 +1044,11 @@ public:
         request.declined = true;
         request.created = Now();
         SaveRequest(request);
+        SendAddon(player, "RX" + NameOf(request.asker));
         Tell(player, "You said no to " + NameOf(request.asker) + ".");
-        Tell(PersonOn(request.from), NameOf(request.character) + "'s player said no to your family request. You can ask again in a day.");
+        Tell(PersonOn(request.from), NameOf(request.character) + "'s player said no to your request. You can ask again in a day.");
+        Changed(request.from);
+        Changed(request.to);
         return true;
     }
 
@@ -688,7 +1065,10 @@ public:
             return true;
         blocks.insert({ account, other });
         CharacterDatabase.Execute("INSERT IGNORE INTO tofubots_family_block (account, blocked) VALUES ({}, {})", account, other);
-        Tell(player, "You will get no more family requests from the player of " + name + ". They are not told. Undo it with .family unblock " + name + ".");
+        if (auto const it = requests.find({ other, account }); it != requests.end())
+            SendAddon(player, "RX" + NameOf(it->second.asker));
+        Tell(player, "You will get no more requests from the player of " + name + ". They are not told. Undo it with .family unblock " + name + ".");
+        Changed(account);
         return true;
     }
 
@@ -702,7 +1082,7 @@ public:
         uint32 const account = player->GetSession()->GetAccountId();
         blocks.erase({ account, other });
         CharacterDatabase.Execute("DELETE FROM tofubots_family_block WHERE account = {} AND blocked = {}", account, other);
-        Tell(player, "The player of " + name + " can ask you into a family again.");
+        Tell(player, "The player of " + name + " can ask you again.");
         return true;
     }
 
@@ -749,8 +1129,12 @@ public:
         TellFamily(*family, line, player->GetSession()->GetAccountId());
         Tell(player, line);
         LOG_INFO("module", "TofuBotsAdjustments: family {} ({}) disbanded by {}.", family->id, family->name, player->GetName());
+        std::vector<Member> const members = family->members;
         Disband(family->id);
         TakeBackBots();
+        for (Member const& member : members)
+            Changed(member.account);
+        Changed(player->GetSession()->GetAccountId());
         return true;
     }
 
@@ -765,7 +1149,7 @@ public:
             return true;
         if (IsMember(*family, account))
             Tell(player, name + "'s account is already in " + family->name + ".");
-        else if (sPlayerbotAIConfig.IsInRandomAccountList(account) || sRandomPlayerbotMgr.IsAddClassAccount(account) || IsGameMaster(account))
+        else if (!guid || !IsPlayerAccount(account))
             Tell(player, "Bot and GM accounts are in no family.");
         else
         {
@@ -773,18 +1157,43 @@ public:
             LOG_INFO("module", "TofuBotsAdjustments: account {} put into family {} ({}) by GM {}.", account, family->id, family->name, player->GetName());
             Tell(player, name + "'s account is now in " + family->name + ".");
             TellFamily(*family, "A GM put " + name + "'s account into the family " + family->name + ".", 0);
+            Changed(*family);
+            Changed(player->GetSession()->GetAccountId());
         }
         return true;
     }
 
 private:
+    static void EndShare(Player* player, uint32 owner, uint32 user, std::string const& done, std::string const& none)
+    {
+        if (!shares.contains({ owner, user }))
+            return Tell(player, none);
+        uint32 const self = player->GetSession()->GetAccountId();
+        DropShare(owner, user);
+        Tell(player, done);
+        if (self != owner)
+            Tell(PersonOn(owner), LabelOf(user) + " can no longer use your characters.");
+        if (self != user)
+            Tell(PersonOn(user), "You can no longer use the characters of " + LabelOf(owner) + ".");
+        // Characters he may still use through a family stay.
+        TakeBackBots();
+        Changed(owner);
+        Changed(user);
+        if (self != owner && self != user)
+            Changed(self);
+    }
+
     static void TakeOut(Player* player, ::Family& family, uint32 account, std::string const& others, std::string const& self)
     {
+        std::vector<Member> const members = family.members;
         TellFamily(family, others, player->GetSession()->GetAccountId());
         Tell(player, self);
         LOG_INFO("module", "TofuBotsAdjustments: account {} left family {} ({}), by {}.", account, family.id, family.name, player->GetName());
         RemoveMember(family, account);
         TakeBackBots();
+        for (Member const& member : members)
+            Changed(member.account);
+        Changed(player->GetSession()->GetAccountId());
     }
 };
 
@@ -796,7 +1205,7 @@ public:
     void OnStartup() override
     {
         Load();
-        LOG_INFO("module", "TofuBotsAdjustments: loaded {} famil{} and {} family request(s).", families.size(), families.size() == 1 ? "y" : "ies", requests.size());
+        LOG_INFO("module", "TofuBotsAdjustments: loaded {} famil{}, {} one-way share(s), and {} open or refused request(s).", families.size(), families.size() == 1 ? "y" : "ies", shares.size(), requests.size());
     }
 
     void OnUpdate(uint32 diff) override
@@ -818,6 +1227,9 @@ public:
             if (player && TofuBots::IsClientPlayer(player))
                 ShowOpenRequests(player);
         }
+        for (ObjectGuid guid : std::exchange(windows, {}))
+            if (Player* player = ObjectAccessor::FindPlayer(guid); player && TofuBots::IsClientPlayer(player))
+                SendWindow(player);
         if (sincePurge >= PURGE_SECONDS * IN_MILLISECONDS)
         {
             sincePurge = 0;
@@ -856,6 +1268,11 @@ public:
                 joined.push_back(id);
         for (uint32 id : joined)
             RemoveMember(families[id], account);
+        {
+            std::unique_lock<std::shared_mutex> const lock(familyLock);
+            std::erase_if(shares, [&](auto const& entry) { return entry.first.first == account || entry.first.second == account; });
+        }
+        CharacterDatabase.Execute("DELETE FROM tofubots_share WHERE owner = {} OR user = {}", account, account);
         std::erase_if(requests, [&](auto const& entry) { return entry.second.from == account || entry.second.to == account; });
         std::erase_if(blocks, [&](auto const& entry) { return entry.first == account || entry.second == account; });
         CharacterDatabase.Execute("DELETE FROM tofubots_family_request WHERE from_account = {} OR to_account = {}", account, account);
@@ -865,10 +1282,10 @@ public:
 
 void AddSC_tofubots_family()
 {
-    TofuFamily::SetShareCheck(TofuBots::Family::Shares);
+    TofuFamily::SetShareCheck(TofuBots::Family::MayUse);
     TofuFamily::SetRefusedHandler([](Player* player, ObjectGuid character)
     {
-        TofuBots::Family::Ask(player, character, "");
+        TofuBots::Family::AskToUse(player, character);
         return true;
     });
     new TofuBotFamily_CommandScript();

@@ -7,6 +7,7 @@ Makes the bots a player brings into their group keep up like real party members.
 - Bots match their owner's mount or druid form and follow them on flight paths.
 - Bots share and sync quests, use quest items, and ride quest vehicles on command.
 - Bots fish, gather, train and craft professions, and revive dead party members.
+- Players share characters as bots through families and one-way shares, with consent in game.
 - Bot replies are folded into one line in a Playerbots chat channel instead of a whisper each.
 
 ## Install

@@ -760,7 +760,7 @@ TofuBotsAdjustments.Summon.WayfarerRange = 10
 ################################################################################
 # Invite windows
 #
-# TofuBot's Invite Altbots window lists every character a player may bring in as a bot (of his own account and his families), with its roles.
+# TofuBot's Invite Altbots window lists every character a player may bring in as a bot (of his own account, his families, and accounts that share with him), with its roles.
 ################################################################################
 
 #
@@ -770,3 +770,17 @@ TofuBotsAdjustments.Summon.WayfarerRange = 10
 #        Example:     "STORE1,STORE2"
 
 TofuBotsAdjustments.Invite.StorageAccounts = ""
+
+################################################################################
+# Families and one-way shares
+#
+# TofuBot's Families window and .family list accounts, never by their login name: an account shows as the name of its highest character.
+################################################################################
+
+#
+#    TofuBotsAdjustments.Family.ShortAccounts
+#        Description: Accounts whose login name contains one of these texts, separated by commas, show as the first letter and the number at the end of that name instead. Capitals do not matter. Read again on .reload config.
+#        Default:     "" - (None)
+#        Example:     "store" - (STORE2 shows as S2)
+
+TofuBotsAdjustments.Family.ShortAccounts = ""
