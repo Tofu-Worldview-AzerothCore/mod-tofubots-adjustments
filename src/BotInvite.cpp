@@ -2,12 +2,13 @@
  * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's two invite windows, Invite Altbots and Invite ClassBots.
  *
  * The 3.3.5a client cannot see the item level, talents, or zone of an offline character, so the server sends the list. TofuBot asks with ".tofuinvite ..." on the core's addon command channel, and the answers are hidden addon whispers (prefix TofuInvite).
- * - "list": every character of his own account and of the accounts in his families or sharing with him (BotFamily.h), for a GM those of every player account, without random and class bots (accounts named RND...), dead Hardcore characters, characters whose challenge state differs from his (mod-challenge-modes lets only equal ones group), and GM accounts unless he is a GM. Read with asynchronous queries, so opening the window never holds up the world.
+ * - "list": every character of his own account and of the accounts in his families or sharing with him (BotFamily.h), for a GM those of every player account, without random and class bots (accounts named RND...), dead Hardcore characters, characters his challenges can never group with (mod-challenge-modes, sidesFit), and GM accounts unless he is a GM. Characters that were never played or have not answered the first-login question are on it, but cannot be invited. Read with asynchronous queries, so opening the window never holds up the world.
  *   The characters of the accounts in TofuBotsAdjustments.Invite.StorageAccounts hold items and play no part in a group: their role is Other, whatever their talents.
- * - "state": who of that list is his own bot, in use by someone else, or on its way in, and the class bots in his group.
+ * - "state": who of that list is his own bot, in use by someone else, or on its way in, the class bots in his group, and which side of the challenges his group keeps out, with the reason.
  * - "add <name>" logs a character of his last list in and brings it into his group; "remove <name>" takes it out and logs it out.
  * - "ask <name>" does the same for any name he types: a character he may have joins at once (for a GM anyone's, random bots included), and the account of anyone else's is asked to share its characters with him.
  * - "class <a|h> <class ID> <t|h|m|r>": logs in a free class bot of that faction and class, and once it is in his group sets it to his level, gives it a premade spec of that role, and gears it at a random gear tier with the odds of the random bots (playerbots fork, TofuGearTiers).
+ * WhyNotAdd is also handed to playerbots (TofuFamily::SetAddCheck), so every way to bring in a bot has the same refusals before it logs in: a character that was never played, one that has not answered, and one that does not fit his challenges or those of anyone in his group or on the way into it.
  * Results go to the Playerbots channel, one line per result with its bots (TofuBotReport).
  *
  * Threads: chat commands and WorldScript::OnUpdate both run on the world thread while no map updates, so the state here needs no lock.
@@ -34,7 +35,6 @@
 #include "ScriptMgr.h"
 #include "Timer.h"
 #include "Tokenize.h"
-#include "StringConvert.h"
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -51,12 +51,18 @@
 #include "TofuAutonomousAlt.h"
 #include "TofuBotItems.h"
 #include "TofuBotReport.h"
+#include "TofuFamily.h"
 #include "TofuGearTiers.h"
 
 #include "BotChannel.h"
 #include "BotFamily.h"
 #include "BotRoles.h"
 #include "TofuBotsCommon.h"
+
+#if __has_include("ChallengeModes.h")
+#include "ChallengeModes.h"
+#define TOFU_HAS_CHALLENGE_MODES 1
+#endif
 
 #include <algorithm>
 #include <array>
@@ -147,8 +153,9 @@ namespace
         float itemLevels = 0.0f;
         std::array<std::array<uint32, 3>, 2> points{}; // talent points by spec and tab
         std::array<bool, 2> bear{};
-        bool challenge = false;
-        bool dead = false;
+        uint32 atLogin = 0;
+        PlayerSettingVector challenges; // saved settings of mod-challenge-modes
+        PlayerSettingVector choice;     // and its first-login answer
         bool storage = false; // on a storage account
     };
 
@@ -157,7 +164,6 @@ namespace
     {
         ObjectGuid master;
         std::map<ObjectGuid::LowType, Candidate> candidates;
-        std::vector<std::pair<ObjectGuid::LowType, std::string>> settings;
         std::unordered_set<uint32> storageAccounts;
     };
 
@@ -186,6 +192,8 @@ namespace
     std::unordered_map<ObjectGuid, uint32> lastListMs;
     std::unordered_map<ObjectGuid, Pending> pendings;
     std::unordered_map<ObjectGuid, Report> reports;
+    // Characters playerbots is logging in for a player, with the time: they count as members of his group already, so two quick invites cannot bring both sides of the challenges in.
+    std::unordered_map<ObjectGuid, std::pair<ObjectGuid, uint32>> joining;
     QueryCallbackProcessor queries;
 
     // ---- Answers to TofuBot
@@ -329,29 +337,122 @@ namespace
         return text;
     }
 
-    // mod-challenge-modes' settings, read with mod-autonomous-altbots' keys for them.
-    struct ChallengeKeys
+    // ---- Challenges: who may be in one group (mod-challenge-modes)
+
+    // What the client gets for a side: f never took a challenge, r runs one, d finished one, q has not answered the first-login question, w was never played.
+    constexpr char SIDE_LETTERS[] = { 'f', 'r', 'd', 'q', 'w' };
+
+#ifdef TOFU_HAS_CHALLENGE_MODES
+    struct Companion
     {
-        std::string source;
-        std::vector<uint32> restricting;
-        uint32 dead;
+        std::string name; // empty: the player himself
+        ChallengeSide side;
     };
 
-    ChallengeKeys ReadChallengeKeys()
+    // The player, his group (offline members too), and the bots on their way into it.
+    std::vector<Companion> CompanyOf(Player* master)
     {
-        ChallengeKeys keys;
-        keys.source = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Challenge.SettingSource", "mod-challenge-modes");
-        keys.dead = sConfigMgr->GetOption<uint32>("AutonomousAltBots.Challenge.HardcoreDeadIndex", 8);
-        std::string const list = sConfigMgr->GetOption<std::string>("AutonomousAltBots.Challenge.RestrictingIndexes", "0,2,3,6,9,14");
-        for (std::string_view part : Acore::Tokenize(list, ',', false))
-            if (Optional<uint32> const index = Acore::StringTo<uint32>(part))
-                keys.restricting.push_back(*index);
-        return keys;
+        std::vector<Companion> company{ { "", sChallengeModes->sideOf(master) } };
+        auto const add = [&company](ObjectGuid guid)
+        {
+            std::string name;
+            sCharacterCache->GetCharacterNameByGuid(guid, name);
+            company.push_back({ name, sChallengeModes->sideOf(guid) });
+        };
+        Group* group = master->GetGroup();
+        if (group && (group->isBGGroup() || group->isBFGroup()))
+            group = master->GetOriginalGroup();
+        if (group)
+            for (Group::MemberSlot const& slot : group->GetMemberSlots())
+                if (slot.guid != master->GetGUID())
+                    add(slot.guid);
+        for (auto const& [guid, entry] : joining)
+        {
+            if (entry.first != master->GetGUID() || getMSTimeDiff(entry.second, getMSTime()) > LOGIN_WAIT_MS || ObjectAccessor::FindConnectedPlayer(guid))
+                continue;
+            if (auto const it = pendings.find(guid); it == pendings.end() || !it->second.cancelled)
+                add(guid);
+        }
+        return company;
     }
 
-    bool OnChallenge(Player* player, ChallengeKeys const& keys)
+    Companion const* MisfitIn(std::vector<Companion> const& company, ChallengeSide side)
     {
-        return std::any_of(keys.restricting.begin(), keys.restricting.end(), [&](uint32 index) { return player->GetPlayerSetting(keys.source, index).value != 0; });
+        for (Companion const& companion : company)
+            if (!ChallengeModes::sidesFit(side, companion.side))
+                return &companion;
+        return nullptr;
+    }
+
+    // Short, for a report line and a tooltip: "Ashgar is on a challenge".
+    std::string ShortReason(ChallengeSide side, Companion const* misfit)
+    {
+        if (side == CHALLENGE_SIDE_NEVER_PLAYED)
+            return "never logged in: play it once first";
+        if (side == CHALLENGE_SIDE_UNDECIDED)
+            return "it has not answered whether it takes challenges: log in to it first";
+        if (!misfit)
+            return "";
+        std::string const who = misfit->name.empty() ? "you" : misfit->name;
+        bool const you = misfit->name.empty();
+        if (misfit->side >= CHALLENGE_SIDE_UNDECIDED)
+            return who + (you ? " have" : " has") + " not answered whether to take challenges";
+        return who + (you ? " are " : " is ") + (misfit->side == CHALLENGE_SIDE_RUNNING ? "on a challenge" : "not a Challenge Character");
+    }
+#endif
+
+    // "<side letter>^<reason>" for each side that nobody of can join him now.
+    std::vector<std::string> KeptOut([[maybe_unused]] Player* master)
+    {
+        std::vector<std::string> kept;
+#ifdef TOFU_HAS_CHALLENGE_MODES
+        if (!sChallengeModes->enabled() || !sChallengeModes->groupRestriction)
+            return kept;
+        std::vector<Companion> const company = CompanyOf(master);
+        for (ChallengeSide side : { CHALLENGE_SIDE_FREE, CHALLENGE_SIDE_RUNNING, CHALLENGE_SIDE_FINISHED })
+            if (Companion const* misfit = MisfitIn(company, side))
+                kept.push_back(std::string(1, SIDE_LETTERS[side]) + "^" + ShortReason(side, misfit));
+#endif
+        return kept;
+    }
+
+    // Why a character cannot be brought in, short, or empty. The player is null for an autonomous alt: only what keeps it from playing as a bot at all counts then. `text` gets the whole sentence.
+    std::string ChallengeRefusal([[maybe_unused]] Player* master, [[maybe_unused]] ObjectGuid character, [[maybe_unused]] std::string* text = nullptr)
+    {
+#ifdef TOFU_HAS_CHALLENGE_MODES
+        if (!sChallengeModes->enabled())
+            return "";
+        ChallengeSide const side = sChallengeModes->sideOf(character);
+        bool const closed = side >= CHALLENGE_SIDE_UNDECIDED;
+        if (!closed && (!master || !sChallengeModes->groupRestriction))
+            return "";
+        std::vector<Companion> const company = closed ? std::vector<Companion>() : CompanyOf(master);
+        Companion const* misfit = MisfitIn(company, side);
+        if (!closed && !misfit)
+            return "";
+        if (text)
+        {
+            std::string name;
+            sCharacterCache->GetCharacterNameByGuid(character, name);
+            *text = misfit ? ChallengeModes::whyApart(name, side, misfit->name.empty() ? master->GetName() : misfit->name, misfit->side) : ChallengeModes::whyApart(name, side, "", CHALLENGE_SIDE_FREE);
+        }
+        return ShortReason(side, misfit);
+#else
+        return "";
+#endif
+    }
+
+    // Playerbots asks this last before it logs a bot in, so an empty answer also means that it is on its way.
+    std::string WhyNotAdd(Player* master, ObjectGuid character)
+    {
+        std::string text;
+        if (ChallengeRefusal(master, character, &text).empty())
+        {
+            if (master)
+                joining[character] = { master->GetGUID(), getMSTime() };
+            return "";
+        }
+        return text;
     }
 
     // ---- The list
@@ -408,6 +509,7 @@ namespace
         SendPacked(master, "SU", used);
         SendPacked(master, "SP", joining);
         SendPacked(master, "SC", counts);
+        SendPacked(master, "SX", KeptOut(master));
         SendAddon(master, "SE");
     }
 
@@ -416,29 +518,28 @@ namespace
         Player* master = ObjectAccessor::FindConnectedPlayer(request->master);
         if (!master)
             return;
-        ChallengeKeys const keys = ReadChallengeKeys();
-        for (auto const& [low, data] : request->settings)
-        {
-            auto const it = request->candidates.find(low);
-            if (it == request->candidates.end())
-                continue;
-            PlayerSettingVector const settings = PlayerSettingsStore::ParseSettingsData(data);
-            auto const isOn = [&](uint32 index) { return index < settings.size() && settings[index].value != 0; };
-            it->second.dead = isOn(keys.dead);
-            it->second.challenge = std::any_of(keys.restricting.begin(), keys.restricting.end(), isOn);
-        }
-
-        bool const masterChallenge = OnChallenge(master, keys);
         Roster& roster = rosters[master->GetGUID()];
         roster.clear();
         std::vector<std::string> rows;
-        for (auto& [low, c] : request->candidates)
+#ifdef TOFU_HAS_CHALLENGE_MODES
+        ChallengeSide const own = sChallengeModes->sideOf(master);
+#endif
+        for (auto const& [low, c] : request->candidates)
         {
             Player* const online = ObjectAccessor::FindPlayer(c.guid);
-            if (online)
-                c.challenge = OnChallenge(online, keys); // the saved one can be older
-            if (c.dead || c.challenge != masterChallenge)
-                continue;
+            char side = SIDE_LETTERS[0];
+#ifdef TOFU_HAS_CHALLENGE_MODES
+            if (sChallengeModes->enabled())
+            {
+                // The saved settings of an online character can be older.
+                bool const dead = online ? sChallengeModes->isFallen(online) : c.challenges.size() > HARDCORE_DEAD && c.challenges[HARDCORE_DEAD].value;
+                ChallengeSide const of = online ? sChallengeModes->sideOf(online) : sChallengeModes->sideFromSaved(c.challenges, c.choice, c.level, c.classId, c.atLogin);
+                // One that he could never group with is left out. While he has not answered himself, nobody fits yet, and all stay.
+                if (dead || (sChallengeModes->groupRestriction && of < CHALLENGE_SIDE_UNDECIDED && own < CHALLENGE_SIDE_UNDECIDED && !ChallengeModes::sidesFit(of, own)))
+                    continue;
+                side = SIDE_LETTERS[of];
+            }
+#endif
             uint32 level = c.level, zone = c.zone;
             // Player::GetAverageItemLevel: 15 slots, no shirt, tabard, off hand, or ranged.
             float itemLevel = c.itemLevels / 15.0f;
@@ -451,7 +552,7 @@ namespace
             char const main = c.storage ? 'o' : RoleOfPoints(c.classId, c.points[0], c.bear[0]);
             char const off = c.storage ? 'n' : RoleOfPoints(c.classId, c.points[1], c.bear[1]);
             roster[c.name] = c.guid;
-            rows.push_back(c.name + "^" + std::to_string(c.race) + "^" + std::to_string(c.gender) + "^" + std::to_string(c.classId) + "^" + std::to_string(level) + "^" + std::to_string(static_cast<uint32>(std::max(0.0f, itemLevel) + 0.5f)) + "^" + main + "^" + off + "^" + std::to_string(c.from) + "^" + ZoneName(zone, master));
+            rows.push_back(c.name + "^" + std::to_string(c.race) + "^" + std::to_string(c.gender) + "^" + std::to_string(c.classId) + "^" + std::to_string(level) + "^" + std::to_string(static_cast<uint32>(std::max(0.0f, itemLevel) + 0.5f)) + "^" + main + "^" + off + "^" + std::to_string(c.from) + "^" + ZoneName(zone, master) + "^" + side);
         }
         SendAddon(master, "LB");
         SendPacked(master, "LR", rows);
@@ -486,6 +587,7 @@ namespace
             c.gender = fields[5].Get<uint8>();
             c.level = fields[6].Get<uint8>();
             c.zone = fields[7].Get<uint16>();
+            c.atLogin = fields[8].Get<uint16>();
             c.from = c.account == own ? uint32(FROM_ACCOUNT) : family.contains(c.account) ? uint32(FROM_FAMILY) : shared.contains(c.account) ? uint32(FROM_SHARED) : 0u;
             request->candidates.emplace(c.guid.GetCounter(), std::move(c));
         } while (result->NextRow());
@@ -547,16 +649,17 @@ namespace
             .WithChainingCallback([request, who](QueryCallback& next, QueryResult result)
             {
                 ReadTalents(request, std::move(result));
-                std::string source = ReadChallengeKeys().source;
-                CharacterDatabase.EscapeString(source);
-                next.SetNextQuery(CharacterDatabase.AsyncQuery("SELECT s.guid, s.data FROM character_settings s JOIN characters c ON c.guid = s.guid WHERE s.source = '" + source + "' AND " + who));
+                next.SetNextQuery(CharacterDatabase.AsyncQuery("SELECT s.guid, s.source, s.data FROM character_settings s JOIN characters c ON c.guid = s.guid WHERE s.source IN ('mod-challenge-modes', 'mod-tofu-challenge-choice') AND " + who));
             })
             .WithCallback([request](QueryResult result)
             {
                 if (result)
                     do
-                        request->settings.push_back({ result->Fetch()[0].Get<uint32>(), result->Fetch()[1].Get<std::string>() });
-                    while (result->NextRow());
+                    {
+                        Field* fields = result->Fetch();
+                        if (auto const it = request->candidates.find(fields[0].Get<uint32>()); it != request->candidates.end())
+                            (fields[1].Get<std::string>() == "mod-challenge-modes" ? it->second.challenges : it->second.choice) = PlayerSettingsStore::ParseSettingsData(fields[2].Get<std::string>());
+                    } while (result->NextRow());
                 FinishList(request);
             }));
     }
@@ -599,7 +702,7 @@ namespace
                     return FinishList(request);
                 // Shared by every query of this list; "c" is the characters table in each of them.
                 std::string const who = "c.deleteDate IS NULL AND c.account IN (" + Join(ids) + ")";
-                queries.AddCallback(CharacterDatabase.AsyncQuery("SELECT c.guid, c.name, c.account, c.race, c.class, c.gender, c.level, c.zone FROM characters c WHERE " + who)
+                queries.AddCallback(CharacterDatabase.AsyncQuery("SELECT c.guid, c.name, c.account, c.race, c.class, c.gender, c.level, c.zone, c.at_login FROM characters c WHERE " + who)
                     .WithCallback([request, own, family, shared, who](QueryResult characters)
                     {
                         ReadCharacters(request, std::move(characters), own, family, shared);
@@ -686,6 +789,8 @@ namespace
         std::string const state = StateOf(guid, master);
         if (state == "u")
             return AddResult(key, "In use by another player", name);
+        if (std::string const why = ChallengeRefusal(master, guid); !why.empty())
+            return AddResult(key, "Could not invite, " + why, name);
         if (bot && state.empty())
         {
             if (Group* group = master->GetGroup(); group && !group->IsLeader(key) && !group->IsAssistant(key))
@@ -815,8 +920,15 @@ namespace
             return AddResult(key, "Could not invite a class bot, they are off on this server", spec->name);
         if (char const* why = GroupRefuses(master))
             return AddResult(key, std::string("Could not invite a class bot, ") + why, spec->name);
-        if (OnChallenge(master, ReadChallengeKeys()))
-            return AddResult(key, "Could not invite a class bot, you are on a challenge", spec->name);
+#ifdef TOFU_HAS_CHALLENGE_MODES
+        // A class bot counts as a character that never took a challenge.
+        if (sChallengeModes->enabled() && sChallengeModes->groupRestriction)
+        {
+            std::vector<Companion> const company = CompanyOf(master);
+            if (Companion const* misfit = MisfitIn(company, CHALLENGE_SIDE_FREE))
+                return AddResult(key, "Could not invite a class bot, " + ShortReason(CHALLENGE_SIDE_FREE, misfit), spec->name);
+        }
+#endif
         if (classId == CLASS_DEATH_KNIGHT && master->GetLevel() < sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL))
             return AddResult(key, "Could not invite a class bot, your level is too low for a Death Knight", spec->name);
         if (!RoomForBot(master, mgr, "Could not invite a class bot", spec->name))
@@ -1064,6 +1176,7 @@ public:
             settled.insert(it->second.master);
             it = pendings.erase(it);
         }
+        std::erase_if(joining, [](auto const& entry) { return getMSTimeDiff(entry.second.second, getMSTime()) > LOGIN_WAIT_MS; });
         for (ObjectGuid guid : settled)
             if (Player* master = ObjectAccessor::FindConnectedPlayer(guid))
                 SendState(master);
@@ -1091,6 +1204,7 @@ public:
 
 void AddSC_tofubots_invite()
 {
+    TofuFamily::SetAddCheck(WhyNotAdd);
     new TofuBotInvite_CommandScript();
     new TofuBotInvite_WorldScript();
     new TofuBotInvite_PlayerScript();
