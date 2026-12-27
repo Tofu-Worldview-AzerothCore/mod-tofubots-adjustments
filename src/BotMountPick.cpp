@@ -36,6 +36,9 @@ namespace
     constexpr uint32 SPELL_GHOST_WOLF = 2645; // shaman, +40% run speed, outdoors only (Spell.dbc read 2026-12-21)
     constexpr int32 FLIGHT_FORM_SPEED = 150;
     constexpr int32 SWIFT_FLIGHT_FORM_SPEED = 280;
+    // A mount at or above these speeds ranks like one at them, as in mod-tofu-random-mount: the best stock mounts. Without it a bot that knows one of mod-retail-collection's faster mounts (up to +310%) would ride nothing else.
+    constexpr int32 TOP_GROUND_SPEED = 100;
+    constexpr int32 TOP_FLIGHT_SPEED = 280;
     constexpr TriggerCastFlags MOUNT_CAST_FLAGS = TriggerCastFlags(TRIGGERED_CAST_DIRECTLY | TRIGGERED_IGNORE_GCD);
 
     template <size_t N>
@@ -158,11 +161,11 @@ namespace TofuBots::MountPick
             if (flightSpeed > 0)
             {
                 if ((!retailFlyer || ridingSkill >= RIDING_EXPERT) && CanFlyHere(bot, info))
-                    Consider(mounts.flyer, spellId, flightSpeed);
-                Consider(mounts.walker, spellId, groundSpeed);
+                    Consider(mounts.flyer, spellId, std::min(flightSpeed, TOP_FLIGHT_SPEED));
+                Consider(mounts.walker, spellId, std::min(groundSpeed, TOP_GROUND_SPEED));
             }
             else
-                Consider(mounts.ground, spellId, groundSpeed);
+                Consider(mounts.ground, spellId, std::min(groundSpeed, TOP_GROUND_SPEED));
         }
 
         // A druid's fastest flight form comes before every flying mount (Chris, 2026-12-20).
