@@ -483,13 +483,28 @@ namespace
         }
     }
 
+    // Fishing spells cannot be cast in Tree of Life, Ghost Wolf, or any druid form but Moonkin: the bot leaves such a form. Not while it flies.
+    void LeaveFormForFishing(Player* bot)
+    {
+        ShapeshiftForm const form = bot->GetShapeshiftForm();
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(SPELL_AUTO_FISHING);
+        if (form == FORM_NONE || !info || bot->HasUnitMovementFlag(MOVEMENTFLAG_FLYING))
+            return;
+        if (info->CheckShapeshift(form) != SPELL_CAST_OK && info->CheckShapeshift(FORM_NONE) == SPELL_CAST_OK)
+            bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    }
+
     // Faces the water and casts Auto-Fishing. False when it cannot (no water in reach, no Auto-Fishing).
     bool CastAutoFishing(Player* bot)
     {
         if (!bot->HasSpell(SPELL_AUTO_FISHING) || !FaceWater(bot))
             return false;
         bot->StopMoving();
-        return bot->CastSpell(bot, SPELL_AUTO_FISHING, false) == SPELL_CAST_OK;
+        LeaveFormForFishing(bot);
+        SpellCastResult const result = bot->CastSpell(bot, SPELL_AUTO_FISHING, false);
+        if (result != SPELL_CAST_OK)
+            LOG_INFO("module", "TofuBotsAdjustments: fish train {}: Auto-Fishing failed (cast result {}, form {}).", bot->GetName(), static_cast<uint32>(result), static_cast<uint32>(bot->GetShapeshiftForm()));
+        return result == SPELL_CAST_OK;
     }
 
 
