@@ -533,6 +533,11 @@ namespace TofuBots::Fight
     {
         if (PicksTarget(action) || ENGAGES.count(action->getName()) || dynamic_cast<AttackAction*>(action))
             return true;
+        return Harms(bot, botAI, action);
+    }
+
+    bool Harms(Player* bot, PlayerbotAI* botAI, Action* action)
+    {
         CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
         if (!cast)
             return false;

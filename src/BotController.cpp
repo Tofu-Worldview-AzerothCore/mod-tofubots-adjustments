@@ -5,7 +5,7 @@
  *
  * Every CHECK_MS on the bot's own update (Tick): the master's lines heard since the last check are read through the table and obeyed, then the world is read into Facts and looked at.
  *   - In a fight (Reactive: the bot itself or its pet; Defensive and up: also a group member within STANCE_RANGE, or his pet): it damaged an enemy or cast a spell on it that causes aggro (SpellInfo::HasInitialAggro; Hunter's Mark does not), or an enemy damaged it (a hit absorbed whole counts) or cast any harmful spell on it. Being chased is not enough. The hooks note it per member (Member); it counts until that enemy is dead, gone, or out of the fight. Once a bot is in Combat, whatever has one of them as a threat counts too, so adds are fought.
- *   - Targets of their own (Aggressive, Belligerent, Driven; SearchTargets): within PICK_RANGE of the master on Follow, within STANCE_RANGE of the bot on Guard and Stay, in line of sight, inside the leash, attackable; never a critter or a training dummy. Aggressive takes every hostile one, Belligerent also the others but no neutral creature of a faction players have a reputation with (town guards), Driven only creatures the bot or its master needs for a quest (BotQuestMobs.h). The job makes no difference. Raid icons mean nothing.
+ *   - Targets of their own (Aggressive, Belligerent, Driven; SearchTargets): within PICK_RANGE of the master on Follow, within STANCE_RANGE of the bot on Guard and Stay, in line of sight, inside the leash, attackable; never a critter or a training dummy. Aggressive takes every hostile one, Belligerent also the others but no neutral creature of a faction players have a reputation with (town guards), Driven only creatures the bot or its master needs for a quest (BotQuestMobs.h). The job makes no difference, except that a healer on Dailies picks none (BotDailies.h). Raid icons mean nothing.
  *   - No fight in the air, more than FOLLOW_LEASH from the master on Follow, or on the way back to him (Fight::Recalling).
  *
  * Live, on top:
@@ -71,6 +71,7 @@
 
 #include "BotAutoBehaviors.h"
 #include "BotCommandTable.h"
+#include "BotDailies.h"
 #include "BotFight.h"
 #include "BotJobs.h"
 #include "BotLoot.h"
@@ -1273,7 +1274,8 @@ namespace
             bool const away = TofuBots::Fight::Recalling(bot) || (leftBehind && !state.ignoring);
             if (away)
                 facts.provoked = facts.groupAttacked = false;
-            bool const picks = !away && !leftBehind && PicksItself(state.stance) && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized && !(watch.live && WantsRest(bot, botAI, state));
+            // A healer on Dailies never attacks, so it would stand before a target of its own and do nothing.
+            bool const picks = !away && !leftBehind && PicksItself(state.stance) && !TofuBots::Dailies::HealsOnly(bot) && facts.mayFight && !facts.provoked && !facts.groupAttacked && !state.ordered && state.behavior != Behavior::Specialized && !(watch.live && WantsRest(bot, botAI, state));
             if (!picks)
                 watch.hostileFound = watch.neutralFound = watch.questFound = false;
             else if (!watch.searchMs || getMSTimeDiff(watch.searchMs, now) >= SEARCH_MS)

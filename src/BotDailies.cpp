@@ -11,6 +11,7 @@
  * dailies unholy on a boss or big boss: with 2+ adds in combat within the Pestilence radius of it, Icy Touch and Plague Strike on the boss while a disease is missing, then Pestilence while an add lacks one, ahead of the rest of the boss rotation; a disease on the boss with 3 s or less left is recast, or refreshed with Pestilence when the bot has Glyph of Disease and both are up. Its Pestilence radius comes from the spell (Glyph of Pestilence included).
  * Offtank (dailies unholy only): while the bot's master is dead, one Unholy dailies bot of the group (the first in group order) swaps to the stock "tank" and "tank assist" strategies in Frost Presence, says so in party chat, and goes back to dailies unholy when the master is alive again. "dailies offtank" adds Stoneform at the takeover, Horn of Winter on cooldown, Icy Touch and Plague Strike kept up (recast at 3 s or less), Pestilence onto adds lacking them, and Death Strike as the main strike while both diseases are up and the runes are ready.
  * Buffs (Commanding Shout, Mark or Gift of the Wild, Thorns, Horn of Winter) only in combat; BotBuffs.cpp also caps the group buffs at one cast per target per fight.
+ * dailies assist healers (every class whose role is Healer, BotRoles.h): they heal and never attack: no harmful spell, no opener, no melee swing, no target of their own (BotController.cpp), also on an attack order. They keep the group's target, which holds them in the combat engine and near the fight. Healer druids take Tree of Life before they heal, in and out of combat.
  * dailies assist class rules: warriors keep Commanding Shout up (never Battle Shout) and Sunder Armor at 5 stacks on a big boss; Balance druids keep Mark or Gift of the Wild on the group and Thorns on tanks (playerbots tanks and Unholy dailies death knights); rogues never stealth.
  * Group lock: Mind Freeze, Death Grip, and Dark Command on a target are skipped by a dailies bot when another dailies bot of the same group used one of them on that target moments before.
  *
@@ -69,8 +70,11 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotRiding.h"
+#include "BotDailies.h"
 #include "BotController.h"
+#include "BotFight.h"
 #include "BotJobs.h"
+#include "BotRoles.h"
 #include "BotToggles.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
@@ -107,6 +111,8 @@ namespace
     std::string const T_DEFENSIVE = "tofu dailies defensive";
     std::string const T_GRIND_PULL = "tofu dailies grind pull";
     std::string const T_OPENER = "tofu dailies opener";
+    std::string const T_TREE = "tofu dailies tree form";
+    std::string const T_SWINGS = "tofu dailies stop swinging"; // trigger and action
     std::string const T_RUNNING = "tofu dailies running in";
     std::string const T_SINGLE = "tofu dailies single";
     std::string const T_AOE = "tofu dailies aoe";
@@ -586,6 +592,11 @@ namespace
         return settings.enable && IsEligibleBot(bot) && OnDailies(bot);
     }
 
+    bool HealsOnlyNow(Player* bot)
+    {
+        return DailiesActive(bot) && ModeFor(bot) == DailiesMode::Assist && !bot->GetVehicle() && TofuBots::Roles::Of(bot) == TofuBots::Roles::Role::Healer;
+    }
+
     // The death knight part: the variant of its tree in place of the stock spec strategies while on (the stock tank strategies while an Unholy bot tanks for its dead master), the stock strategies back while off. With dryRun nothing changes. Returns true when something does (or would).
     bool ApplyDeathKnight(Player* bot, PlayerbotAI* botAI, bool dryRun)
     {
@@ -872,6 +883,8 @@ namespace
 
     bool OpenerWanted(PlayerbotAI* botAI, Player* bot)
     {
+        if (HealsOnlyNow(bot))
+            return false;
         Unit* target = OpenerTarget(botAI, bot);
         return target && !PickOpener(botAI, bot, target).first.empty();
     }
@@ -1257,6 +1270,38 @@ namespace
         return bot->IsInCombat() && FindThornsTarget(botAI, bot) != nullptr;
     }
 
+    // A healer druid out of Tree of Life that can take it now and has a reason to: a fight, or a group member to heal. Not while it rides, travels, or swims in a form, and not out of combat beside a riding master, where riding would undo it.
+    bool TreeWanted(PlayerbotAI* botAI, Player* bot)
+    {
+        if (bot->getClass() != CLASS_DRUID || !bot->IsAlive() || !HealsOnlyNow(bot))
+            return false;
+        ShapeshiftForm const form = bot->GetShapeshiftForm();
+        if (form == FORM_TREE || form == FORM_TRAVEL || form == FORM_AQUA || form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC || bot->IsMounted() || bot->IsInFlight())
+            return false;
+        uint32 const spellId = SpellIdOf(botAI, "tree of life");
+        SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        if (!info || !bot->HasSpell(spellId) || bot->HasUnitState(UNIT_STATE_LOST_CONTROL) || bot->IsNonMeleeSpellCast(false) || bot->GetSpellHistory()->HasGlobalCooldown(info))
+            return false;
+        if (int32(bot->GetPower(POWER_MANA)) < info->CalcPowerCost(bot, info->GetSchoolMask()))
+            return false;
+        if (!bot->IsInCombat() && botAI->GetState() != BOT_STATE_COMBAT)
+        {
+            Player* master = botAI->GetMaster();
+            if (master && master != bot && master->IsInWorld() && master->IsInMap(bot) && TofuBots::Riding::MainRides(master))
+                return false;
+            Unit* hurt = botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal")->Get();
+            if (!hurt || !hurt->IsAlive() || hurt->GetHealthPct() >= float(sPlayerbotAIConfig.AlmostFullHealth))
+                return false;
+        }
+        return botAI->CanCastSpell(spellId, bot, true);
+    }
+
+    // Stock attacks with melee swings whenever a target is in reach when it is picked.
+    bool HealerSwings(PlayerbotAI* /*botAI*/, Player* bot)
+    {
+        return bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING) && bot->GetVictim() && HealsOnlyNow(bot);
+    }
+
     bool RogueStealthed(PlayerbotAI* botAI, Player* bot)
     {
         return bot->getClass() == CLASS_ROGUE && botAI->HasAura("stealth", bot);
@@ -1426,7 +1471,7 @@ namespace
         }
     };
 
-    // dailies assist: warriors never Battle Shout (Commanding Shout instead), rogues never Stealth.
+    // dailies assist: healers never attack, warriors never Battle Shout (Commanding Shout instead), rogues never Stealth.
     class TofuAssistMultiplier : public Multiplier
     {
     public:
@@ -1437,11 +1482,41 @@ namespace
             if (!action || !bot)
                 return 1.0f;
             std::string const name = action->getName();
+            if (HealsOnlyNow(bot) && HealerLeavesOut(action, name))
+                return 0.0f;
             if (bot->getClass() == CLASS_WARRIOR && (name == "battle shout" || name == "battle shout taunt"))
                 return 0.0f;
             if (bot->getClass() == CLASS_ROGUE && name == "stealth")
                 return 0.0f;
             return 1.0f;
+        }
+
+    private:
+        // "dps assist" and "reach spell" stay: they only hold the healer in the fight and near it. The master's mark and tag orders always run.
+        bool HealerLeavesOut(Action* action, std::string const& name)
+        {
+            if (name == "cancel tree form" || name == "reach melee")
+                return true;
+            if (TofuBots::Fight::IsCommand(action))
+                return false;
+            if (TofuBots::Fight::PicksTarget(action))
+                return name != "dps assist";
+            // A heal aimed at the bot itself can be one the core does not call positive (Holy Shock, Penance).
+            return !dynamic_cast<CastHealingSpellAction*>(action) && TofuBots::Fight::Harms(bot, botAI, action);
+        }
+    };
+
+    // Goes on facing the target without hitting it. False, so that the bot heals in the same turn.
+    class TofuStopSwingingAction : public Action
+    {
+    public:
+        TofuStopSwingingAction(PlayerbotAI* botAI) : Action(botAI, T_SWINGS) {}
+
+        bool Execute(Event /*event*/) override
+        {
+            if (Unit* victim = bot->GetVictim())
+                bot->Attack(victim, false);
+            return false;
         }
     };
 
@@ -1786,6 +1861,8 @@ namespace
         {
             // In combat: above stock reach melee and reach spell, as the death knight grind pull.
             triggers.push_back(new TriggerNode(T_OPENER, { NextAction(A_OPENER, ACTION_HIGH + 6.0f) }));
+            // Healers of every class (HealsOnlyNow asks for the role each time).
+            triggers.push_back(new TriggerNode(T_SWINGS, { NextAction(T_SWINGS, ACTION_EMERGENCY + 9.0f) }));
             // Take-off and landing: strategy "tofu follow fly", which every bot has (BotRiding.cpp).
 
             // Class rules (the class is fixed; the spec is read when the strategies are built, which a talent change redoes).
@@ -1797,6 +1874,8 @@ namespace
                     triggers.push_back(new TriggerNode(T_SUNDER, { NextAction("sunder armor", ACTION_HIGH + 7.0f) }));
                     break;
                 case CLASS_DRUID:
+                    // Above every heal and cure but the emergencies.
+                    triggers.push_back(new TriggerNode(T_TREE, { NextAction("tree form", ACTION_RAID) }));
                     if (AiFactory::GetPlayerSpecTab(bot) == DRUID_TAB_BALANCE)
                     {
                         triggers.push_back(new TriggerNode("mark of the wild on party", { NextAction("mark of the wild on party", ACTION_HIGH + 4.0f) }));
@@ -1880,6 +1959,8 @@ namespace
         AssistTriggerContext()
         {
             creators[T_OPENER] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_OPENER, OpenerWanted); };
+            creators[T_TREE] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_TREE, TreeWanted); };
+            creators[T_SWINGS] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_SWINGS, HealerSwings); };
             creators[T_COMMANDING] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_COMMANDING, WarriorCommandingShout); };
             creators[T_SUNDER] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_SUNDER, WarriorBigBossSunder); };
             creators[T_THORNS] = [](PlayerbotAI* botAI) -> Trigger* { return new TofuDailiesTrigger(botAI, T_THORNS, ThornsWanted, 2000); };
@@ -1893,6 +1974,7 @@ namespace
         AssistActionContext()
         {
             creators[A_OPENER] = [](PlayerbotAI* botAI) -> Action* { return new TofuDailiesOpenerAction(botAI); };
+            creators[T_SWINGS] = [](PlayerbotAI* botAI) -> Action* { return new TofuStopSwingingAction(botAI); };
             creators[A_THORNS] = [](PlayerbotAI* botAI) -> Action* { return new TofuThornsOnTankAction(botAI); };
             creators[A_UNSTEALTH] = [](PlayerbotAI* botAI) -> Action* { return new TofuUnstealthAction(botAI); };
         }
@@ -2002,6 +2084,8 @@ namespace
         Ctx::sharedActionContexts.Add(new AssistActionContext());
     }
 }
+
+bool TofuBots::Dailies::HealsOnly(Player* bot) { return bot && HealsOnlyNow(bot); }
 
 class TofuBotDailies_WorldScript : public WorldScript
 {

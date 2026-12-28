@@ -17,6 +17,9 @@ namespace TofuBots::Fight
     // This action would pick a target, walk to one, or hurt an enemy. Heals, cures, buffs, movement, and commands do not. Bot's thread.
     bool StartsFight(Player* bot, PlayerbotAI* botAI, Action* action);
 
+    // A spell that would hurt an enemy: aimed at a unit the bot may attack, or not positive around the bot. Heals, cures, and buffs are not. Bot's thread.
+    bool Harms(Player* bot, PlayerbotAI* botAI, Action* action);
+
     // The action only picks one of the group's attackers, or a target of its own ("dps assist", "attack anything").
     bool PicksTarget(Action* action);
 
