@@ -3,14 +3,14 @@
  *
  * Whisper commands (from the bot's master only; random bots and selfbots ignore them, autonomous alts obey only while grouped with that player):
  *   ride           the bot walks to the master's target and clicks it: vehicles and quest NPCs that seat or summon on click. When the master targets a player (this bot, another bot, or anyone) or nothing, the bot takes the nearest such creature to itself within RIDE_SEARCH_RANGE (which can be the master's own vehicle when it has a free seat). Stock "enter vehicle" works only within 5 yards and only on creatures that are vehicles; stock "leave vehicle" stays the exit. A mount that needs a lance (Argent Tournament and Trial of the Champion mounts: the core refuses them without aura 62853 Lance Equipped) makes the bot equip a lance from its bags as soon as it gets the command; when it does not end up on the mount, or once it leaves it, it puts its own weapons back on.
- *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). "vcast ?" whispered to a bot is answered with its vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ..." (TofuBot's window reads that line); in party or raid chat all bots that hear it share one report, a block per kind of vehicle and seat (BotRideReport.cpp).
+ *   vcast <x>      the bot casts a spell of the vehicle it sits in, by name, by bar slot 1 to 6, or by spell ID (or a spell link), on the master's target (ground spells at the target's position). A gun (BotVehicleAim.h) fires in a real arc, and straight ahead at the first wall or ground within AHEAD_DISTANCE when the master targets nothing, himself, one of his bots, or their vehicles: walls and gates cannot be targeted. "vcast ?" whispered to a bot is answered with its vehicle's spells as links, "Vehicle spells (<vehicle>): 1 <link> 2 <link> ..." (TofuBot's window reads that line); in party or raid chat all bots that hear it share one report, a block per kind of vehicle and seat (BotRideReport.cpp).
  *   qitem [item]   the bot takes the master's target (without attacking it), walks into range and line of sight, stops, gets off its mount, and uses the quest item on it. The order lasts until the cast is over: nothing the bot does by itself breaks it, Follow included (BotOrderedCast.h), a cast that something else broke is tried again up to three times, a fight waits for it, and a command of the master ends it. With no item named it picks the quest item that fits the target best, by the spell's conditions, nearby-entry conditions, and spell focus, by a creature whose SmartAI answers that spell, and by the open objectives of the item's own quest. With nothing targeted (or a player targeted) it searches QITEM_SEARCH_RANGE around the master for the creature or object that data or an open objective ties to one of its items, one that answered the item within ANSWERED_MS only when there is no other, and the master's other bots use the same target. Stock "use" checks the item's spell against the bot itself before it reads any target, so unit-targeted quest items fail silently. "qitem ?" whispers one line per usable quest item, "Quest item: <link>x<count>", the items qitem picks from.
  *   qsync          quest sync (BotQuestTally.cpp): the bot gets every quest of the master's log it lacks and can take, with his progress and quest items, and one report in the Playerbots channel says what each bot got, what it still lacks and what it must do to catch up (turn in or finish an earlier quest of the chain, pick one up from its giver, reach its level), and the quests a bot has that he does not. Bots that hear the same line share one run and one report.
  *   qhard [all]    quest wipe (BotQuestTally.cpp): the bot abandons every quest in its log and on its quest shelf and gets nothing back; "qhard all" does it for every own bot of his in his group. One report in the Playerbots channel.
  *   qnpc           the bot walks to the quest giver the master targets, turns in every quest it has complete there, then accepts the quests there that the master has in his log or has turned in (any quest it can take when he is not on its map), as a player at the NPC would (the giver's scripts run). For a quest of that giver with listed class and faction copies (TofuQuestVersions) that the bot cannot have for class or race, it turns in or accepts its own copy on the spot, as if that copy's own quest giver stood next to it. A targeted flight master works too: the bot learns its flight path. Each bot says what it did; the tally posts how many of his bots got it done.
  * Automatic, while the feature is on:
  *   vehicle follow a bot driving a vehicle moves the vehicle after the master, or after the master's vehicle, at the bot's formation slot (its distance and angle from the leader's facing), so vehicles keep the formation while moving; with no slot (melee) at VEHICLE_FOLLOW_DISTANCE and a random angle. Stock follow moves the bot's body, not the vehicle.
- *   spell mirror   when the master presses a spell of a vehicle he drives, whether or not his own cast works, each bot of his in another vehicle that has the same spell casts it once on the same target or position, as soon as its own range, line of sight, and cooldowns allow within MIRROR_HOLD_MS of the press. Pressing again renews it.
+ *   spell mirror   when the master presses a spell of a vehicle he drives, whether or not his own cast works, each bot of his in another vehicle that has the same spell casts it once on the same target or position, as soon as its own range or arc, line of sight, and cooldowns allow within MIRROR_HOLD_MS of the press. Pressing again renews it.
  *   spell list     when the bot takes a vehicle seat that can cast, its vehicle's spells are listed once, in the same blocks as "vcast ?" in party chat, together with the other bots that sat down in the same moment; again after it changes vehicle. After a "ride" in party or raid chat the ride report lists them instead (BotRideReport.cpp).
  *
  * No playerbots file is edited. Triggers, actions, and the strategy "tofu questing" are registered into the ten class registries (public statics of the class AiObjectContexts) on the first world tick, as bot spells does, and "+tofu questing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it; who may command is also checked in the actions.
@@ -77,6 +77,7 @@
 #include "BotRiding.h"
 #include "BotOrders.h"
 #include "BotStances.h"
+#include "BotVehicleAim.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
 #include "TofuQuestReward.h"
@@ -148,6 +149,12 @@ namespace
     constexpr float VEHICLE_SLOT_TURN = static_cast<float>(M_PI) / 18.0f; // or its angle more than 10 degrees
     constexpr uint8 VEHICLE_BAR_SLOTS = 6;
     constexpr uint32 MIRROR_HOLD_MS = 3 * IN_MILLISECONDS; // spell mirror: how long after the master's press a bot may still cast the spell
+    // A gun fired with nothing to shoot at (SpotAhead), in yards.
+    constexpr float AHEAD_DISTANCE = 70.0f; // the maximum range of most guns in Spell.dbc
+    constexpr float AHEAD_NEAREST = 10.0f;  // and their minimum
+    constexpr float AHEAD_STEP = 2.0f;
+    constexpr float AHEAD_MIN_EYE = 2.0f;   // the look ahead starts at least this high over the vehicle's base
+    constexpr float AHEAD_DROP = 300.0f;    // how far down the ground may be
 
     struct Settings
     {
@@ -695,6 +702,8 @@ namespace
         {
             case SPELL_FAILED_OUT_OF_RANGE:
                 return "out of range";
+            case SPELL_FAILED_TOO_CLOSE:
+                return "too close";
             case SPELL_FAILED_LINE_OF_SIGHT:
                 return "no line of sight";
             case SPELL_FAILED_NOT_READY:
@@ -713,6 +722,83 @@ namespace
             default:
                 return "error " + std::to_string(static_cast<uint32>(result));
         }
+    }
+
+    // The vehicle everything else rides on: the siege engine for its turret.
+    Unit* TopVehicle(Unit* unit)
+    {
+        while (Unit* base = unit->GetVehicleBase())
+            unit = base;
+        return unit;
+    }
+
+    // True when the master's target is nothing a gun should shoot at: none, himself, one of his bots, a pet or vehicle of theirs, or what the bot itself rides on.
+    bool NothingToShoot(Player* master, Creature* vehicle, Unit* target)
+    {
+        if (!target || TopVehicle(target) == TopVehicle(vehicle))
+            return true;
+        Player* player = target->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!player)
+            return false;
+        PlayerbotAI* playerAI = GET_PLAYERBOT_AI(player);
+        return player == master || (playerAI && playerAI->GetMaster() == master);
+    }
+
+    // How far the impact of a gun's shot may be from the gun: the core range-checks the spell the missile sets off as well. 0 = no limit.
+    float ImpactReach(SpellInfo const* info)
+    {
+        float reach = 0.0f;
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            if (effect.Effect == SPELL_EFFECT_TRIGGER_MISSILE)
+                if (SpellInfo const* impact = sSpellMgr->GetSpellInfo(effect.TriggerSpell))
+                    if (float const range = impact->GetMaxRange(false); range > 0.0f)
+                        reach = reach > 0.0f ? std::min(reach, range) : range;
+        return reach;
+    }
+
+    TofuBots::VehicleAim::Aim AimAt(TofuBots::VehicleAim::Gun const& gun, Unit* vehicle, SpellInfo const* info, Position const& spot, TofuBots::VehicleAim::Arc& arc)
+    {
+        float const reach = ImpactReach(info);
+        if (reach > 0.0f && vehicle->GetExactDist(&spot) > reach)
+            return TofuBots::VehicleAim::Aim::OutOfReach;
+        return TofuBots::VehicleAim::Solve(gun, vehicle->GetExactDist2d(&spot), spot.GetPositionZ() - vehicle->GetPositionZ(), arc);
+    }
+
+    // Where a shot straight ahead lands: just before the first wall, gate, or slope within AHEAD_DISTANCE, else on the ground that far ahead (nearer when the gun does not reach). Ahead is where the bottom vehicle faces, so a turret shoots where its siege engine is steered.
+    std::optional<Position> SpotAhead(TofuBots::VehicleAim::Gun const& gun, Unit* vehicle, SpellInfo const* info)
+    {
+        Map* map = vehicle->GetMap();
+        uint32 const phase = vehicle->GetPhaseMask();
+        float const heading = TopVehicle(vehicle)->GetOrientation();
+        float const eye = vehicle->GetPositionZ() + std::max(vehicle->GetCollisionHeight(), AHEAD_MIN_EYE);
+        auto const at = [&](float distance, float z) { return Position(vehicle->GetPositionX() + distance * std::cos(heading), vehicle->GetPositionY() + distance * std::sin(heading), z, heading); };
+
+        TofuBots::VehicleAim::Arc arc;
+        float open = AHEAD_DISTANCE;
+        Position last = at(0.0f, eye);
+        for (float distance = AHEAD_STEP; distance <= AHEAD_DISTANCE; distance += AHEAD_STEP)
+        {
+            Position const next = at(distance, eye);
+            if (map->GetGridHeight(next.GetPositionX(), next.GetPositionY()) >= eye || !map->isInLineOfSight(last.GetPositionX(), last.GetPositionY(), last.GetPositionZ(), next.GetPositionX(), next.GetPositionY(), next.GetPositionZ(), phase, LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::M2))
+            {
+                if (distance > AHEAD_STEP && AimAt(gun, vehicle, info, last, arc) == TofuBots::VehicleAim::Aim::Hits)
+                    return last;
+                open = distance - AHEAD_STEP;
+                break;
+            }
+            last = next;
+        }
+        for (float distance = open; distance >= AHEAD_NEAREST; distance -= AHEAD_STEP)
+        {
+            Position spot = at(distance, eye);
+            float const ground = map->GetHeight(phase, spot.GetPositionX(), spot.GetPositionY(), eye, true, AHEAD_DROP);
+            if (ground <= INVALID_HEIGHT)
+                continue;
+            spot.Relocate(spot.GetPositionX(), spot.GetPositionY(), ground);
+            if (AimAt(gun, vehicle, info, spot, arc) == TofuBots::VehicleAim::Aim::Hits)
+                return spot;
+        }
+        return std::nullopt;
     }
 
     // Casts a spell of the bot's vehicle on a unit, at a position, or with no target, as the vehicle's driver or gunner would. Returns false with a reason. With checkOnly it only tells whether the cast would start now.
@@ -772,6 +858,27 @@ namespace
         if (mask & TARGET_FLAG_SOURCE_LOCATION)
             targets.SetSrc(vehicle->GetPositionX(), vehicle->GetPositionY(), vehicle->GetPositionZ());
 
+        // A gun's shot carries its launch pitch and speed, as a player's client sends them (WorldSession::HandleClientCastFlags). The core then measures no range, so the spell's minimum range to the master's target is kept here; at a given place (straight ahead, or where the master shot) it fires at any distance, as a player's gun does.
+        TofuBots::VehicleAim::Gun const* gun = targets.HasDst() ? TofuBots::VehicleAim::FindGun(spellId) : nullptr;
+        if (gun)
+        {
+            Position const& spot = *targets.GetDstPos();
+            TofuBots::VehicleAim::Arc arc;
+            if (!dest && vehicle->GetExactDist(&spot) < info->GetMinRange(false))
+            {
+                reason = "The vehicle spell failed: " + CastErrorText(SPELL_FAILED_TOO_CLOSE) + ".";
+                return false;
+            }
+            TofuBots::VehicleAim::Aim const aim = AimAt(*gun, vehicle, info, spot, arc);
+            if (aim != TofuBots::VehicleAim::Aim::Hits || !SpellCastTargets::IsValidTrajectory(arc.pitch, arc.speed))
+            {
+                reason = aim == TofuBots::VehicleAim::Aim::OutOfReach ? "The vehicle spell failed: " + CastErrorText(SPELL_FAILED_OUT_OF_RANGE) + "." : "The vehicle spell failed: the gun cannot be aimed there.";
+                return false;
+            }
+            targets.SetElevation(arc.pitch);
+            targets.SetSpeed(arc.speed);
+        }
+
         // Checked before anything moves, as WorldSession::HandlePetCastSpellOpcode does: range, line of sight, cooldown, global cooldown, and a cast in progress, all from the bot's own vehicle.
         Spell* spell = new Spell(vehicle, info, TRIGGERED_NONE);
         spell->m_targets = targets;
@@ -791,7 +898,9 @@ namespace
         bool const canTurn = seat->CanControl() || (seat->m_flags & VEHICLE_SEAT_FLAG_ALLOW_TURNING);
         if (canTurn)
         {
-            if (target && target != vehicle)
+            if (gun)
+                vehicle->SetFacingTo(vehicle->GetAngle(targets.GetDstPos()));
+            else if (target && target != vehicle)
                 vehicle->SetFacingToObject(target);
             else if (dest)
                 vehicle->SetFacingTo(vehicle->GetAngle(dest->GetPositionX(), dest->GetPositionY()));
@@ -1532,8 +1641,21 @@ namespace
                 return false;
             }
             Unit* target = master->GetSelectedUnit();
+            std::optional<Position> dest;
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            TofuBots::VehicleAim::Gun const* gun = info ? TofuBots::VehicleAim::FindGun(spellId) : nullptr;
+            if (gun && NothingToShoot(master, vehicle, target))
+            {
+                target = nullptr;
+                dest = SpotAhead(*gun, vehicle, info);
+                if (!dest)
+                {
+                    botAI->TellMaster("The vehicle spell failed: nothing ahead to shoot at.");
+                    return false;
+                }
+            }
             std::string reason;
-            if (!CastVehicleSpell(bot, spellId, target, std::nullopt, reason))
+            if (!CastVehicleSpell(bot, spellId, target, dest, reason))
             {
                 botAI->TellMaster(reason);
                 return false;
