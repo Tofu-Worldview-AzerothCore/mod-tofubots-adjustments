@@ -772,9 +772,9 @@ TofuBotsAdjustments.Summon.WayfarerRange = 10
 TofuBotsAdjustments.Invite.StorageAccounts = ""
 
 ################################################################################
-# Families and one-way shares
+# Account sharing and account families
 #
-# TofuBot's Families window and .family list accounts, never by their login name: an account shows as the name of its highest character.
+# TofuBot's Account Sharing window, .share, and .family list accounts, never by their login name: an account shows as the first and last character of that name, or only the first when it has 3 or fewer.
 ################################################################################
 
 #

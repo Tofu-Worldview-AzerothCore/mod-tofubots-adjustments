@@ -1,6 +1,6 @@
 -- mod-tofubots-adjustments: families, the accounts whose characters may be brought along as each other's bots (src/BotFamily.cpp).
 -- Schema: acore_characters. Applied by the worldserver updater as module SQL (state MODULE). Re-runnable: creates each table only when it is missing.
--- An account can be in several families. The founder is the one account that asks others to join. A request with family 0 asks for a one-way share (tofubots_adjustments_03_shares.sql).
+-- An account can be in several families. The founder is the one account that asks others to join. A request with family 0 asks for account sharing (tofubots_adjustments_03_shares.sql).
 -- Check: SHOW TABLES FROM acore_characters LIKE 'tofubots_family%'; returns four rows.
 -- Revert: revert/revert_tofubots_adjustments_02_families.sql (outside data/sql so the updater never applies it).
 CREATE TABLE IF NOT EXISTS `tofubots_family` (
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS `tofubots_family_request` (
     `to_account` INT UNSIGNED NOT NULL,
     `from_guid` INT UNSIGNED NOT NULL,
     `to_guid` INT UNSIGNED NOT NULL COMMENT 'the character that was asked for',
-    `family` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0: a one-way share',
+    `family` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0: account sharing',
     `created` INT UNSIGNED NOT NULL COMMENT 'Unix time of the request, or of the refusal',
     `declined` TINYINT UNSIGNED NOT NULL DEFAULT 0,
     PRIMARY KEY (`from_account`, `to_account`)

@@ -6,7 +6,7 @@
  *   The characters of the accounts in TofuBotsAdjustments.Invite.StorageAccounts hold items and play no part in a group: their role is Other, whatever their talents.
  * - "state": who of that list is his own bot, in use by someone else, or on its way in, the class bots in his group, and which side of the challenges his group keeps out, with the reason.
  * - "add <name>" logs a character of his last list in and brings it into his group; "remove <name>" takes it out and logs it out.
- * - "ask <name>" does the same for any name he types: a character he may have joins at once (for a GM anyone's, random bots included), and the account of anyone else's is asked to share its characters with him.
+ * - "ask <name>" does the same for any name he types: a character he may have joins at once (for a GM anyone's, random bots included), and for anyone else's he is offered to ask its account for account sharing.
  * - "class <a|h> <class ID> <t|h|m|r>": logs in a free class bot of that faction and class, and once it is in his group sets it to his level, gives it a premade spec of that role, and gears it at a random gear tier with the odds of the random bots (playerbots fork, TofuGearTiers).
  * WhyNotAdd is also handed to playerbots (TofuFamily::SetAddCheck), so every way to bring in a bot has the same refusals before it logs in: a character that was never played, one that has not answered, and one that does not fit his challenges or those of anyone in his group or on the way into it.
  * Results go to the Playerbots channel, one line per result with its bots (TofuBotReport).
@@ -826,7 +826,7 @@ namespace
         pendings[guid] = pending;
     }
 
-    // A name he typed: his to bring along, or its account is asked.
+    // A name he typed: his to bring along, or he is offered to ask its account for account sharing.
     void AskFor(Player* master, std::string name)
     {
         ObjectGuid const guid = normalizePlayerName(name) ? sCharacterCache->GetCharacterGuidByName(name) : ObjectGuid::Empty;
@@ -835,7 +835,7 @@ namespace
             return ChatHandler(master->GetSession()).SendSysMessage(account ? "That is you." : "There is no character called " + name + ".");
         uint32 const own = master->GetSession()->GetAccountId();
         if (!IsGameMaster(master) && account != own && !TofuBots::Family::MayUse(account, own))
-            return TofuBots::Family::AskToUse(master, guid);
+            return TofuBots::Family::Suggest(master, guid);
         rosters[master->GetGUID()][name] = guid;
         Add(master, name);
     }
