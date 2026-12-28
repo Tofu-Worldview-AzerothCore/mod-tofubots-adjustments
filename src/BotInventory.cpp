@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's Manage Inventory window: one own bot's worn gear, bags, and bank, and what the player does with them there. No conf keys.
  *
- * What the player equips by hand is put on whether or not it is an upgrade (TofuBotItems::OrderedEquip lifts the rule that bots leave unbound bind on equip gear in their bags). Moving within and between bags and bank works anywhere: "move" to the first place that fits, "place" to one bag or one slot of it, where stacks merge and other items swap places as in the client (Player::SwapItem). A sell mark is kept per stack as toggle "sell <item GUID>" (BotToggles.h) with the item's entry as its value; mod-autonomous-altbots sells marked stacks at the next Sell and Restock and never deposits them. Marks of items that are gone are purged at startup (BotToggles.cpp).
+ * What the player equips by hand is put on whether or not it is an upgrade (TofuBotItems::OrderedEquip lifts the rule that bots leave unbound bind on equip gear in their bags), in this window and in chat ("e [item]", outfits: EquipByChat). Moving within and between bags and bank works anywhere: "move" to the first place that fits, "place" to one bag or one slot of it, where stacks merge and other items swap places as in the client (Player::SwapItem). A sell mark is kept per stack as toggle "sell <item GUID>" (BotToggles.h) with the item's entry as its value; mod-autonomous-altbots sells marked stacks at the next Sell and Restock and never deposits them. Marks of items that are gone are purged at startup (BotToggles.cpp).
  *
  * Requests on the core's addon command channel, as the other windows: ".tofubag open <bot>", ".tofubag close", and ".tofubag item <verb> <bot> <item GUID> [argument]" with the verbs equip [slot], takeoff, use, move <bags|bank>, place <where>, mark <on|off>, and destroy. Where: <b|k><container>, the first free slot of that bag, or <b|k><container>.<slot>, that slot (from 0); b bags, k bank; the containers are those of C below. Items are named by GUID, so nothing happens to another item when the bags changed meanwhile.
  * Answers are hidden addon whispers with the prefix TofuBag:
@@ -52,6 +52,7 @@ namespace
 {
     char const* const ADDON_PREFIX = "TofuBag";
     constexpr std::size_t ADDON_MAX = 240;
+    char const* const NOT_YOURS = "Only on characters of your own or a linked account.";
     constexpr uint32 CHECK_MS = 1000;
     constexpr uint32 MISSING_MS = 15000; // a bot in a loading screen is not in the world for a while
 
@@ -380,6 +381,19 @@ namespace
         if (after && (IsWorn(after) || Player::IsBagPos(after->GetPos())))
             return "Equipped " + name + ".";
         return "There is no room to swap that.";
+    }
+
+    // "e [item]", "equip [item]", and outfits in chat (playerbots fork, EquipAction::EquipOrdered). Runs on map threads. Bags: nothing, so stock swaps them for the smallest one worn.
+    std::optional<std::string> EquipByChat(Player* asker, Player* bot, Item* item, uint8 slot)
+    {
+        if (item->IsInTrade())
+            return "Cannot equip " + NameOf(item) + ": it is in a trade.";
+        if (CannotBeUndone(item, "equip") && (!asker || !MayDecide(asker, bot)))
+            return NOT_YOURS;
+        if (item->IsBag())
+            return std::nullopt;
+        std::string const said = Equip(bot, item, slot == NULL_SLOT ? std::nullopt : std::optional<uint8>(slot));
+        return said.starts_with("Equipped ") || said.starts_with("Now uses ") ? said : "Cannot equip " + NameOf(item) + ": " + said;
     }
 
     // To the first place that fits, or to one empty slot.
@@ -731,7 +745,7 @@ public:
         if (TofuReception::Ignoring(bot))
             text = name + "'s Reception is off.";
         else if (item && CannotBeUndone(item, verb) && !MayDecide(player, bot))
-            text = "Only on characters of your own or a linked account.";
+            text = NOT_YOURS;
         else if (item)
             text = Do(bot, item, verb, argument.value_or(""));
         if (!text.empty())
@@ -751,6 +765,7 @@ public:
     void OnStartup() override
     {
         TofuBotItems::SetSellMarkCheck(IsMarked);
+        TofuBotItems::SetEquipOrder(EquipByChat);
         LOG_INFO("module", "TofuBotsAdjustments: bot inventory window enabled (gear, bags, bank, and sell marks).");
     }
 
