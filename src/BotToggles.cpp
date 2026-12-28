@@ -25,8 +25,8 @@ namespace TofuBots::Toggles
     void Load()
     {
         CharacterDatabase.DirectExecute("DELETE t FROM `tofubots_bot_toggles` t LEFT JOIN `characters` c ON c.`guid` = t.`guid` WHERE c.`guid` IS NULL");
-        // Sell marks (BotInventory.cpp, "sell <item GUID>") of items that are gone or changed hands, so a reused item GUID is never sold by an old mark.
-        CharacterDatabase.DirectExecute("DELETE t FROM `tofubots_bot_toggles` t LEFT JOIN `item_instance` i ON i.`guid` = CAST(SUBSTRING(t.`toggle`, 6) AS UNSIGNED) AND i.`owner_guid` = t.`guid` WHERE t.`toggle` LIKE 'sell %' AND i.`guid` IS NULL");
+        // Item marks (BotInventory.cpp, "sell", "trade", or "deposit" and the item GUID) of items that are gone or changed hands, so an old mark never counts for a reused item GUID.
+        CharacterDatabase.DirectExecute("DELETE t FROM `tofubots_bot_toggles` t LEFT JOIN `item_instance` i ON i.`guid` = CAST(SUBSTRING_INDEX(t.`toggle`, ' ', -1) AS UNSIGNED) AND i.`owner_guid` = t.`guid` WHERE t.`toggle` REGEXP '^(sell|trade|deposit) [0-9]+$' AND i.`guid` IS NULL");
 
         // Orders end at logout (BotFishing.cpp, BotProfessions.cpp); a crash skips that, so what it left goes here.
         CharacterDatabase.DirectExecute("DELETE FROM `tofubots_bot_toggles` WHERE `toggle` IN ('fishing training', 'profession training')");

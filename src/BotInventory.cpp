@@ -1,15 +1,18 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): the server side of TofuBot's Manage Inventory window: one own bot's worn gear, bags, and bank, and what the player does with them there. No conf keys.
  *
- * What the player equips by hand is put on whether or not it is an upgrade (TofuBotItems::OrderedEquip lifts the rule that bots leave unbound bind on equip gear in their bags), in this window and in chat ("e [item]", outfits: EquipByChat). Moving within and between bags and bank works anywhere: "move" to the first place that fits, "place" to one bag or one slot of it, where stacks merge and other items swap places as in the client (Player::SwapItem). A sell mark is kept per stack as toggle "sell <item GUID>" (BotToggles.h) with the item's entry as its value; mod-autonomous-altbots sells marked stacks at the next Sell and Restock and never deposits them. Marks of items that are gone are purged at startup (BotToggles.cpp).
+ * What the player equips by hand is put on whether or not it is an upgrade (TofuBotItems::OrderedEquip lifts the rule that bots leave unbound bind on equip gear in their bags), in this window and in chat ("e [item]", outfits: EquipByChat). Moving within and between bags and bank works anywhere: "move" to the first place that fits, "place" to one bag or one slot of it, where stacks merge and other items swap places as in the client (Player::SwapItem). A mark is kept per stack as toggle "<sell|trade|deposit> <item GUID>" (BotToggles.h) with the item's entry as its value, one at most; it goes when the item leaves the bot. mod-autonomous-altbots sells what is marked to sell at the next Sell and Restock and deposits what is marked to deposit at the next guild bank visit. What is marked to trade goes to the player when he closes the window (HandOver): the core's own trade steps, without the trade window, from anywhere. Marks of items that are gone are purged at startup (BotToggles.cpp).
+ * An item that is used on another item (a fishing line, a sharpening stone, a key) waits in the window for its target ("targets", then "apply"); the bot then uses it through the client's handler, standing still until the cast is over (BotOrderedCast.h).
  *
- * Requests on the core's addon command channel, as the other windows: ".tofubag open <bot>", ".tofubag close", and ".tofubag item <verb> <bot> <item GUID> [argument]" with the verbs equip [slot], takeoff, use, move <bags|bank>, place <where>, mark <on|off>, and destroy. Where: <b|k><container>, the first free slot of that bag, or <b|k><container>.<slot>, that slot (from 0); b bags, k bank; the containers are those of C below. Items are named by GUID, so nothing happens to another item when the bags changed meanwhile.
+ * Requests on the core's addon command channel, as the other windows: ".tofubag open <bot>", ".tofubag close [give]" (give: hand over what is marked to trade), and ".tofubag item <verb> <bot> <item GUID> [argument]" with the verbs equip [slot], takeoff, use, move <bags|bank>, place <where>, mark <sell|trade|deposit|off>, targets, apply <target GUID>[.yes] (yes: the player agreed to what A asks), and destroy. Where: <b|k><container>, the first free slot of that bag, or <b|k><container>.<slot>, that slot (from 0); b bags, k bank; the containers are those of C below. Items are named by GUID, so nothing happens to another item when the bags changed meanwhile.
  * Answers are hidden addon whispers with the prefix TofuBag:
  *   B<bot>^<level>^<class>^<copper>^<bag slots>^<bank slots>   a new state begins
  *   C<container>~<container>...   container: <b|k><container>,<entry>,<slots>   in the order the items' index runs through them; container: the bag's own slot, or 255 for the backpack and the bank's own slots (entry 0); a bag slot with no bag in it has entry 0 and 0 slots (in the bank only slots that are bought)
  *   I<item>~<item>...   item: <g|b|k><index>,<GUID>,<entry>,<count>,<flags>[,<enchant>,<gem>,<gem>,<gem>,<random property>,<suffix factor>]   g worn (index: equipment slot), b bags, k bank (index: from 0 through all containers in order); flags: Flag below
  *   E   the state is complete
  *   S<text>   what the last request did, or why it did not
+ *   T<item GUID>~<GUID>~<GUID>...   the items this item can be used on, in as many messages as it takes
+ *   A<item GUID>^<target GUID>^<r|b|rb>   apply waits for a yes: it replaces an enchantment (r), or binds the target (b)
  *   X<text>   the bot is not the player's to manage any more
  * While a window is open the state is built once a second and sent when it differs from the last one sent. Everything here runs on the world thread, outside the map updates (chat is a thread-unsafe opcode).
  */
@@ -24,23 +27,31 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "Spell.h"
+#include "SpellHistory.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Timer.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
 #include "BotAutoBehaviors.h"
 #include "BotContainers.h"
+#include "BotOrderedCast.h"
+#include "BotRiding.h"
 #include "BotToggles.h"
 #include "ChatHelper.h"
 #include "Event.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "TofuBotItems.h"
+#include "TofuBotReport.h"
 #include "TofuReception.h"
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
 #include <charconv>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -56,6 +67,8 @@ namespace
     constexpr uint32 CHECK_MS = 1000;
     constexpr uint32 MISSING_MS = 15000; // a bot in a loading screen is not in the world for a while
 
+    using TofuBotItems::Mark;
+
     enum Flag : uint32
     {
         FLAG_MARKED = 1,      // marked for sale
@@ -65,7 +78,12 @@ namespace
         FLAG_USE = 16,        // has a use
         FLAG_LOCKED = 32,     // a locked container
         FLAG_BINDS = 64,      // putting it on binds it
-        FLAG_NO_SALE = 128    // cannot be marked for sale
+        FLAG_NO_SALE = 128,   // cannot be marked for sale
+        FLAG_TARGET = 256,    // is used on another item
+        FLAG_TRADE = 512,     // marked for the player
+        FLAG_DEPOSIT = 1024,  // marked for the guild bank
+        FLAG_NO_TRADE = 2048, // cannot be marked for the player
+        FLAG_NO_DEPOSIT = 4096 // cannot be marked for the guild bank
     };
 
     struct Watch
@@ -87,16 +105,37 @@ namespace
         player->GetSession()->SendPacket(&data);
     }
 
-    // ---------------------------------------------------------------- sell marks
-
-    std::string MarkToggle(Item* item) { return "sell " + std::to_string(item->GetGUID().GetCounter()); }
-
-    bool IsMarked(Player* bot, Item* item)
+    // A bot that uses an item on another one now. The cast runs on its map's thread, and a command of the master there may call it off.
+    struct Applying
     {
-        return TofuBots::Toggles::GetValue(bot->GetGUID().GetCounter(), MarkToggle(item)) == std::to_string(item->GetEntry());
+        ObjectGuid player;
+        std::string what; // "<item> on <target>"
+        uint32 sinceMs = 0;
+    };
+    std::mutex applyLock;
+    std::unordered_map<ObjectGuid, Applying> applying; // by bot
+
+    // ---------------------------------------------------------------- marks
+
+    std::string MarkToggle(Item* item, Mark mark)
+    {
+        char const* const word = mark == Mark::Sell ? "sell " : mark == Mark::Trade ? "trade " : "deposit ";
+        return word + std::to_string(item->GetGUID().GetCounter());
     }
 
-    // Why it cannot be marked, or empty.
+    bool HasMark(Player* bot, Item* item, Mark mark)
+    {
+        return TofuBots::Toggles::GetValue(bot->GetGUID().GetCounter(), MarkToggle(item, mark)) == std::to_string(item->GetEntry());
+    }
+
+    void ClearMarks(Player* bot, Item* item)
+    {
+        uint32 const guidLow = bot->GetGUID().GetCounter();
+        for (Mark const mark : { Mark::Sell, Mark::Trade, Mark::Deposit })
+            if (std::string const toggle = MarkToggle(item, mark); TofuBots::Toggles::IsOn(guidLow, toggle))
+                TofuBots::Toggles::Set(guidLow, toggle, false);
+    }
+
     // Why an item cannot be sold, as the end of a sentence, or empty.
     std::string NoSaleReason(Item* item)
     {
@@ -110,16 +149,143 @@ namespace
         return "";
     }
 
+    // Why a bot cannot give an item to the player, or empty. The rules of a trade.
+    std::string NoTradeReason(Player* player, Player* bot, Item* item)
+    {
+        if (TofuAutonomousAlt::IsHeldItem(bot, item))
+            return "it is only put away for now.";
+        if (item->IsNotEmptyBag())
+            return "the bag is not empty.";
+        if (item->IsBindedNotWith(player))
+            return "it is bound.";
+        if (!item->CanBeTraded(false, true))
+            return "it cannot be traded.";
+        return "";
+    }
+
+    // Why an item cannot go into the guild bank, or empty.
+    std::string NoDepositReason(Player* bot, Item* item)
+    {
+        if (TofuAutonomousAlt::IsKeptItem(item->GetEntry()))
+            return "bots always keep it.";
+        if (TofuAutonomousAlt::IsHeldItem(bot, item))
+            return "it is only put away for now.";
+        if (item->IsNotEmptyBag())
+            return "the bag is not empty.";
+        if (item->IsSoulBound())
+            return "it is bound.";
+        if (item->GetTemplate()->Duration || item->IsConjuredConsumable())
+            return "it does not last.";
+        if (!item->CanBeTraded())
+            return "it cannot be traded.";
+        return "";
+    }
+
+    // ---------------------------------------------------------------- items used on items
+
+    // The spell of an item that is used on another item, or null. A quest key opens something in the world, so it does not count.
+    SpellInfo const* TargetSpell(Item* item)
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        if (proto->InventoryType != INVTYPE_NON_EQUIP || proto->StartQuest)
+            return nullptr;
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(TofuBots::Containers::UseSpell(item));
+        if (!spell)
+            return nullptr;
+        if (spell->GetExplicitTargetMask() & TARGET_FLAG_ITEM)
+            return spell;
+        if ((spell->GetExplicitTargetMask() & TARGET_FLAG_GAMEOBJECT_ITEM) && proto->Class != ITEM_CLASS_QUEST && spell->HasEffect(SPELL_EFFECT_OPEN_LOCK))
+            return spell;
+        return nullptr;
+    }
+
+    // Whether the kind of item is right. Level, skill, and the like are the core's to check when it is used.
+    bool Fits(SpellInfo const* spell, Item* item, Item* target)
+    {
+        if (target == item || target->IsInTrade() || Player::IsBankPos(target->GetPos()) || Player::IsBagPos(target->GetPos()))
+            return false;
+        ItemTemplate const* proto = target->GetTemplate();
+        if (spell->HasEffect(SPELL_EFFECT_OPEN_LOCK))
+            return proto->LockID && target->IsLocked();
+        if ((spell->HasEffect(SPELL_EFFECT_ENCHANT_ITEM) || spell->HasEffect(SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY) || spell->HasEffect(SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC)) && proto->Class != ITEM_CLASS_WEAPON && proto->Class != ITEM_CLASS_ARMOR)
+            return false;
+        return target->IsFitToSpellRequirements(spell);
+    }
+
+    // What the client asks before an enchantment: "r" it replaces another one, "b" it binds the item.
+    std::string NeedsYes(SpellInfo const* spell, Item* target)
+    {
+        bool replaces = false;
+        bool binds = false;
+        for (SpellEffectInfo const& effect : spell->GetEffects())
+        {
+            EnchantmentSlot slot = PERM_ENCHANTMENT_SLOT;
+            if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY)
+                slot = TEMP_ENCHANTMENT_SLOT;
+            else if (effect.Effect == SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC)
+                slot = PRISMATIC_ENCHANTMENT_SLOT;
+            else if (effect.Effect != SPELL_EFFECT_ENCHANT_ITEM)
+                continue;
+            uint32 const now = target->GetEnchantmentId(slot);
+            uint32 const then = static_cast<uint32>(effect.MiscValue);
+            replaces = replaces || (now && now != then);
+            SpellItemEnchantmentEntry const* entry = sSpellItemEnchantmentStore.LookupEntry(then);
+            binds = binds || target->IsBOPTradable() || (entry && (entry->slot & ENCHANTMENT_CAN_SOULBOUND) && !target->IsSoulBound());
+        }
+        return std::string(replaces ? "r" : "") + (binds ? "b" : "");
+    }
+
+    std::string CastErrorText(SpellCastResult result)
+    {
+        switch (result)
+        {
+            case SPELL_FAILED_NOT_READY:
+                return "It is not ready yet.";
+            case SPELL_FAILED_LOWLEVEL:
+                return "The target's level is too low for that.";
+            case SPELL_FAILED_HIGHLEVEL:
+                return "The target's level is too high for that.";
+            case SPELL_FAILED_LOW_CASTLEVEL:
+            case SPELL_FAILED_MIN_SKILL:
+                return "Its skill is too low for that.";
+            case SPELL_FAILED_EQUIPPED_ITEM_CLASS:
+            case SPELL_FAILED_BAD_TARGETS:
+            case SPELL_FAILED_ON_USE_ENCHANT:
+                return "That does not work on this item.";
+            case SPELL_FAILED_MAX_SOCKETS:
+                return "It cannot take another socket.";
+            case SPELL_FAILED_ALREADY_OPEN:
+                return "It is open already.";
+            case SPELL_FAILED_AFFECTING_COMBAT:
+                return "Not in combat.";
+            case SPELL_FAILED_NOT_SHAPESHIFT:
+                return "Not in this form.";
+            case SPELL_FAILED_REAGENTS:
+                return "It lacks what that needs.";
+            case SPELL_FAILED_STUNNED:
+            case SPELL_FAILED_SILENCED:
+            case SPELL_FAILED_CONFUSED:
+            case SPELL_FAILED_FLEEING:
+                return "It has no control of itself.";
+            default:
+                return "It cannot do that right now (error " + std::to_string(static_cast<uint32>(result)) + ").";
+        }
+    }
+
     // ---------------------------------------------------------------- the state
 
     bool IsWorn(Item* item) { return Player::IsEquipmentPos(item->GetPos()); }
 
-    uint32 FlagsOf(Player* bot, Item* item)
+    uint32 FlagsOf(Player* player, Player* bot, Item* item)
     {
         ItemTemplate const* proto = item->GetTemplate();
         uint32 flags = 0;
-        if (IsMarked(bot, item))
+        if (HasMark(bot, item, Mark::Sell))
             flags |= FLAG_MARKED;
+        else if (HasMark(bot, item, Mark::Trade))
+            flags |= FLAG_TRADE;
+        else if (HasMark(bot, item, Mark::Deposit))
+            flags |= FLAG_DEPOSIT;
         if (proto->InventoryType != INVTYPE_NON_EQUIP)
         {
             flags |= FLAG_GEAR;
@@ -133,15 +299,19 @@ namespace
         else if (TofuBots::Containers::CanOpen(item) || TofuBots::Containers::OpensByUse(item))
             flags |= FLAG_OPENS;
         else if (proto->InventoryType == INVTYPE_NON_EQUIP && (TofuBots::Containers::UseSpell(item) || proto->StartQuest))
-            flags |= FLAG_USE;
+            flags |= TargetSpell(item) ? uint32(FLAG_USE | FLAG_TARGET) : uint32(FLAG_USE);
+        if (!NoTradeReason(player, bot, item).empty())
+            flags |= FLAG_NO_TRADE;
+        if (!NoDepositReason(bot, item).empty())
+            flags |= FLAG_NO_DEPOSIT;
         if (!NoSaleReason(item).empty())
             flags |= FLAG_NO_SALE;
         return flags;
     }
 
-    std::string ItemText(Player* bot, Item* item, char where, uint32 index)
+    std::string ItemText(Player* player, Player* bot, Item* item, char where, uint32 index)
     {
-        std::string text = where + std::to_string(index) + "," + std::to_string(item->GetGUID().GetCounter()) + "," + std::to_string(item->GetEntry()) + "," + std::to_string(item->GetCount()) + "," + std::to_string(FlagsOf(bot, item));
+        std::string text = where + std::to_string(index) + "," + std::to_string(item->GetGUID().GetCounter()) + "," + std::to_string(item->GetEntry()) + "," + std::to_string(item->GetCount()) + "," + std::to_string(FlagsOf(player, bot, item));
         uint32 const enchant = item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
         uint32 const gems[3] = { item->GetEnchantmentId(SOCK_ENCHANTMENT_SLOT), item->GetEnchantmentId(SOCK_ENCHANTMENT_SLOT_2), item->GetEnchantmentId(SOCK_ENCHANTMENT_SLOT_3) };
         int32 const random = item->GetItemRandomPropertyId();
@@ -169,7 +339,7 @@ namespace
     }
 
     // Adds the containers of a side and the items in them; returns how many slots there are.
-    uint32 AddContainers(Player* bot, bool bank, std::vector<std::string>& containers, std::vector<std::string>& items)
+    uint32 AddContainers(Player* player, Player* bot, bool bank, std::vector<std::string>& containers, std::vector<std::string>& items)
     {
         auto const [where, slotStart, slotEnd, bagStart, bagEnd] = SideOf(bot, bank);
         auto container = [&containers, letter = where](uint32 position, uint32 entry, uint32 size) { containers.push_back(letter + std::to_string(position) + "," + std::to_string(entry) + "," + std::to_string(size)); };
@@ -177,7 +347,7 @@ namespace
         container(INVENTORY_SLOT_BAG_0, 0, slotEnd - slotStart);
         for (uint8 slot = slotStart; slot < slotEnd; ++slot, ++index)
             if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-                items.push_back(ItemText(bot, item, where, index));
+                items.push_back(ItemText(player, bot, item, where, index));
         for (uint8 slot = bagStart; slot < bagEnd; ++slot)
         {
             Bag* bag = bot->GetBagByPos(slot);
@@ -186,7 +356,7 @@ namespace
                 continue;
             for (uint32 inner = 0; inner < bag->GetBagSize(); ++inner, ++index)
                 if (Item* item = bag->GetItemByPos(static_cast<uint8>(inner)))
-                    items.push_back(ItemText(bot, item, where, index));
+                    items.push_back(ItemText(player, bot, item, where, index));
         }
         return index;
     }
@@ -208,14 +378,14 @@ namespace
             messages.push_back(body);
     }
 
-    std::vector<std::string> StateOf(Player* bot)
+    std::vector<std::string> StateOf(Player* player, Player* bot)
     {
         std::vector<std::string> containers, items;
         for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
             if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-                items.push_back(ItemText(bot, item, 'g', slot));
-        uint32 const bagSlots = AddContainers(bot, false, containers, items);
-        uint32 const bankSlots = AddContainers(bot, true, containers, items);
+                items.push_back(ItemText(player, bot, item, 'g', slot));
+        uint32 const bagSlots = AddContainers(player, bot, false, containers, items);
+        uint32 const bankSlots = AddContainers(player, bot, true, containers, items);
 
         std::vector<std::string> messages;
         messages.push_back("B" + bot->GetName() + "^" + std::to_string(bot->GetLevel()) + "^" + std::to_string(bot->getClass()) + "^" + std::to_string(bot->GetMoney()) + "^" + std::to_string(bagSlots) + "^" + std::to_string(bankSlots));
@@ -227,7 +397,7 @@ namespace
 
     void SendState(Player* player, Player* bot, Watch& watch)
     {
-        std::vector<std::string> const messages = StateOf(bot);
+        std::vector<std::string> const messages = StateOf(player, bot);
         std::string all;
         for (std::string const& message : messages)
             all += message + "\n";
@@ -317,7 +487,7 @@ namespace
         }
     }
 
-    // Destroying an item and binding one is for characters of the player's own account and accounts linked with it: a guildmate's character can be his bot too, and a class bot is nobody's. Marking for sale works on every own bot.
+    // Destroying an item and binding one is for characters of the player's own account and accounts linked with it: a guildmate's character can be his bot too, and a class bot is nobody's. The same goes for taking its items. Marking for sale or for the guild bank works on every own bot.
     bool MayDecide(Player* player, Player* bot)
     {
         uint32 const account = player->GetSession()->GetAccountId();
@@ -326,9 +496,9 @@ namespace
         return account == owner || (mgr && sPlayerbotAIConfig.AllowTrustedAccountBots && mgr->IsAccountLinked(owner, account));
     }
 
-    bool CannotBeUndone(Item* item, std::string const& verb)
+    bool CannotBeUndone(Item* item, std::string const& verb, std::string const& argument = "")
     {
-        return verb == "destroy" || (verb == "equip" && item->GetTemplate()->Bonding == BIND_WHEN_EQUIPPED && !item->IsSoulBound());
+        return verb == "destroy" || (verb == "mark" && argument == "trade") || (verb == "apply" && argument.ends_with(".yes")) || (verb == "equip" && item->GetTemplate()->Bonding == BIND_WHEN_EQUIPPED && !item->IsSoulBound());
     }
 
     // Links do not fit the status line, so it names items by their plain name.
@@ -593,6 +763,8 @@ namespace
         }
         if (!TofuBots::Containers::UseSpell(item))
             return name + " has no use.";
+        if (TargetSpell(item))
+            return "Choose what to use " + name + " on.";
         InventoryResult const result = bot->CanUseItem(item);
         if (result != EQUIP_ERR_OK)
             return ErrorText(result, item);
@@ -611,20 +783,245 @@ namespace
         return "Asked it to use " + name + ". If nothing happens, it cannot use it right now.";
     }
 
-    std::string Mark(Player* bot, Item* item, bool on)
+    // word: sell, trade, deposit, or off. A stack has one mark, so a new one takes the old one's place.
+    std::string SetMark(Player* player, Player* bot, Item* item, std::string const& word)
     {
         std::string const name = NameOf(item);
-        if (on)
+        if (word == "off")
         {
-            if (!Player::IsInventoryPos(item->GetPos()))
-                return IsWorn(item) ? "Take it off first." : "Move it to the bags first.";
-            if (std::string const reason = NoSaleReason(item); !reason.empty())
-                return name + " cannot be marked for sale: " + reason;
-            TofuBots::Toggles::SetValue(bot->GetGUID().GetCounter(), MarkToggle(item), std::to_string(item->GetEntry()));
-            return name + " is marked. It sells at your next vendor visit or Sell and Restock.";
+            ClearMarks(bot, item);
+            return name + " is not marked any more.";
         }
-        TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), MarkToggle(item), false);
-        return name + " is not marked any more.";
+        if (word != "sell" && word != "trade" && word != "deposit")
+            return "";
+        if (!Player::IsInventoryPos(item->GetPos()))
+            return IsWorn(item) ? "Take it off first." : "Move it to the bags first.";
+        Mark mark = Mark::Sell;
+        std::string reason;
+        std::string refused = " cannot be marked for sale: ";
+        std::string done = " is marked. It sells at your next vendor visit or Sell and Restock.";
+        if (word == "trade")
+        {
+            mark = Mark::Trade;
+            reason = NoTradeReason(player, bot, item);
+            refused = " cannot be marked to trade: ";
+            done = " is marked. You get it when you close this window.";
+        }
+        else if (word == "deposit")
+        {
+            mark = Mark::Deposit;
+            reason = NoDepositReason(bot, item);
+            refused = " cannot be marked to deposit: ";
+            done = " is marked. It goes into the guild bank at your next visit or Deposit to Guild Bank.";
+        }
+        else
+            reason = NoSaleReason(item);
+        if (!reason.empty())
+            return name + refused + reason;
+        ClearMarks(bot, item);
+        TofuBots::Toggles::SetValue(bot->GetGUID().GetCounter(), MarkToggle(item, mark), std::to_string(item->GetEntry()));
+        return name + done;
+    }
+
+    template <typename Visit>
+    void ForBagItems(Player* bot, Visit&& visit)
+    {
+        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                visit(item);
+        for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
+            if (Bag* bag = bot->GetBagByPos(slot))
+                for (uint32 inner = 0; inner < bag->GetBagSize(); ++inner)
+                    if (Item* item = bag->GetItemByPos(static_cast<uint8>(inner)))
+                        visit(item);
+    }
+
+    // The player closed the window: he gets every stack marked to trade. The steps of a trade (TradeHandler.cpp, HandleAcceptTradeOpcode and moveItems) without its window, so the items stay the same ones. What does not go keeps its mark.
+    void HandOver(Player* player, Player* bot)
+    {
+        std::vector<ObjectGuid> marked;
+        ForBagItems(bot, [&](Item* item) { if (HasMark(bot, item, Mark::Trade)) marked.push_back(item->GetGUID()); });
+        if (marked.empty() || TofuReception::Ignoring(bot))
+            return;
+        if (!MayDecide(player, bot))
+            return TofuBotReport::Say(bot, "Kept what is marked to trade", "only from characters of your own or a linked account");
+        if (!sScriptMgr->OnPlayerCanInitTrade(bot, player))
+            return TofuBotReport::Say(bot, "Kept what is marked to trade", "you two may not trade");
+
+        uint32 given = 0;
+        uint32 noRoom = 0;
+        uint32 refused = 0;
+        std::string link;
+        for (ObjectGuid const guid : marked)
+        {
+            Item* item = bot->GetItemByGuid(guid);
+            if (!item || item->IsInTrade() || !NoTradeReason(player, bot, item).empty())
+            {
+                ++refused;
+                continue;
+            }
+            ItemPosCountVec dest;
+            if (player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false) != EQUIP_ERR_OK)
+            {
+                ++noRoom;
+                continue;
+            }
+            uint32 const entry = item->GetEntry();
+            uint32 const count = item->GetCount();
+            link = ChatHelper::FormatItem(item->GetTemplate(), count);
+            LOG_INFO("module", "TofuBotsAdjustments: inventory: {} gave {} ({}) x{} to {}.", bot->GetName(), entry, NameOf(item), count, player->GetName());
+            item->SetGuidValue(ITEM_FIELD_GIFTCREATOR, bot->GetGUID());
+            bot->MoveItemFromInventory(item->GetBagSlot(), item->GetSlot(), true); // its mark goes here (OnPlayerAfterMoveItemFromInventory)
+            if (item->IsBOPTradable())
+                item->SetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME, player->GetTotalPlayedTime() - (bot->GetTotalPlayedTime() - item->GetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME)));
+            player->MoveItemToInventory(dest, item, true, true); // a stack that merges into the player's ends here
+            ++given;
+        }
+        if (given)
+        {
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            bot->SaveInventoryAndGoldToDB(trans);
+            player->SaveInventoryAndGoldToDB(trans);
+            CharacterDatabase.CommitTransaction(trans);
+            TofuBotReport::Say(bot, "Handed over", given == 1 ? link : std::to_string(given) + " items");
+        }
+        if (noRoom)
+            TofuBotReport::Say(bot, "Still holds marked items, you have no room for them", std::to_string(noRoom));
+        if (refused)
+            TofuBotReport::Say(bot, "Still holds marked items that cannot be traded now", std::to_string(refused));
+    }
+
+    // Tells the window what an item can be used on.
+    std::string Targets(Player* player, Player* bot, Item* item)
+    {
+        SpellInfo const* spell = TargetSpell(item);
+        if (!spell)
+            return NameOf(item) + " is not used on other items.";
+        std::vector<std::string> guids;
+        auto add = [&](Item* target) { if (Fits(spell, item, target)) guids.push_back(std::to_string(target->GetGUID().GetCounter())); };
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            if (Item* target = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                add(target);
+        ForBagItems(bot, add);
+        std::string const head = "T" + std::to_string(item->GetGUID().GetCounter()) + "~";
+        std::vector<std::string> messages;
+        AddMessages(messages, head.c_str(), guids);
+        if (messages.empty())
+            messages.push_back(head);
+        for (std::string const& message : messages)
+            Send(player, message);
+        return guids.empty() ? bot->GetName() + " has nothing to use " + NameOf(item) + " on." : "";
+    }
+
+    // Uses an item on another one, as a click on both does in the client.
+    std::string Apply(Player* player, Player* bot, Item* item, std::string const& text)
+    {
+        uint32 guidLow = 0;
+        char const* const end = text.data() + text.size();
+        auto const [after, error] = std::from_chars(text.data(), end, guidLow);
+        if (error != std::errc())
+            return "";
+        bool const agreed = std::string_view(after, static_cast<std::size_t>(end - after)) == ".yes";
+        Item* target = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(guidLow));
+        SpellInfo const* spell = TargetSpell(item);
+        if (!target)
+            return "That item is gone.";
+        if (!spell)
+            return NameOf(item) + " is not used on other items.";
+        if (Player::IsBankPos(item->GetPos()) || Player::IsBankPos(target->GetPos()))
+            return "Move it to the bags first.";
+        if (!Fits(spell, item, target))
+            return "That does not work on this item.";
+        if (!bot->IsAlive())
+            return "Not while dead.";
+        if (bot->IsInFlight() || bot->GetVehicle())
+            return "Not from a flight or a vehicle.";
+        if (InventoryResult const result = bot->CanUseItem(item); result != EQUIP_ERR_OK)
+            return ErrorText(result, item);
+        if (bot->IsNonMeleeSpellCast(false) || bot->GetSpellHistory()->HasGlobalCooldown(spell) || TofuBots::OrderedCast::Holds(bot))
+            return "It is busy, try again.";
+        if (std::string const ask = NeedsYes(spell, target); !ask.empty() && !agreed)
+        {
+            if (!MayDecide(player, bot))
+                return NOT_YOURS;
+            Send(player, "A" + std::to_string(item->GetGUID().GetCounter()) + "^" + std::to_string(guidLow) + "^" + ask);
+            return "";
+        }
+
+        if (!bot->IsStandState())
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+        if (bot->IsMounted() && !spell->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED))
+            TofuBots::Riding::GetOffFor(bot, TofuBots::Riding::ERRAND_MS);
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (botAI && spell->CalcCastTime() > 0 && !bot->Unit::IsFalling() && !bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+            TofuBots::OrderedCast::Halt(bot, botAI);
+
+        // The handler tells only the client why it refuses, so the same check runs here first (Player::CastItemUseSpell).
+        {
+            SpellCastTargets targets;
+            targets.SetItemTarget(target);
+            Spell* test = new Spell(bot, spell, TRIGGERED_NONE);
+            test->m_CastItem = item;
+            test->InitExplicitTargets(targets);
+            SpellCastResult const result = test->CheckCast(true);
+            delete test;
+            if (result != SPELL_CAST_OK)
+                return CastErrorText(result);
+        }
+
+        using TofuBots::OrderedCast::Owner;
+        using TofuBots::OrderedCast::Progress;
+        std::string const what = NameOf(item) + " on " + NameOf(target);
+        TofuBots::OrderedCast::Begin(bot, Owner::Inventory, spell->Id, item->GetGUID());
+        TofuBots::Containers::Use(bot, item, target); // an instant one is over, and the item perhaps gone, when this returns
+        Progress const progress = TofuBots::OrderedCast::Look(bot, Owner::Inventory);
+        if (progress == Progress::Running)
+        {
+            std::lock_guard<std::mutex> guard(applyLock);
+            applying[bot->GetGUID()] = { player->GetGUID(), what, getMSTime() };
+            return "Using " + what + "...";
+        }
+        TofuBots::OrderedCast::End(bot->GetGUID(), Owner::Inventory);
+        return progress == Progress::Done ? "Used " + what + "." : "It could not use " + what + " right now.";
+    }
+
+    // Tells the player how the casts that Apply began ended.
+    void WatchApplying()
+    {
+        using TofuBots::OrderedCast::Owner;
+        using TofuBots::OrderedCast::Progress;
+        std::vector<std::pair<ObjectGuid, Applying>> running;
+        {
+            std::lock_guard<std::mutex> guard(applyLock);
+            running.assign(applying.begin(), applying.end());
+        }
+        for (auto const& [guid, cast] : running)
+        {
+            Player* bot = ObjectAccessor::FindConnectedPlayer(guid);
+            Progress const progress = bot && bot->IsInWorld() ? TofuBots::OrderedCast::Look(bot, Owner::Inventory) : Progress::None;
+            if (progress == Progress::Running)
+                continue;
+            TofuBots::OrderedCast::End(guid, Owner::Inventory);
+            {
+                std::lock_guard<std::mutex> guard(applyLock);
+                applying.erase(guid);
+            }
+            if (Player* player = ObjectAccessor::FindConnectedPlayer(cast.player))
+                Send(player, "S" + (progress == Progress::Done ? "Used " + cast.what + "." : "The cast was broken off: " + cast.what + "."));
+        }
+    }
+
+    // A command of the master ends a cast that began before it. The world thread reports it (WatchApplying).
+    bool CallOffApply(Player* bot, uint32 beforeMs)
+    {
+        {
+            std::lock_guard<std::mutex> guard(applyLock);
+            auto const it = applying.find(bot->GetGUID());
+            if (it == applying.end() || !TofuBots::OrderedCast::GivenBefore(it->second.sinceMs, beforeMs))
+                return false;
+        }
+        TofuBots::OrderedCast::Break(bot, TofuBots::OrderedCast::Owner::Inventory);
+        return true;
     }
 
     std::string Destroy(Player* bot, Item* item)
@@ -639,14 +1036,13 @@ namespace
             return "It is looting that.";
         std::string const name = NameOf(item);
         uint32 const count = item->GetCount();
-        if (IsMarked(bot, item))
-            TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), MarkToggle(item), false);
+        ClearMarks(bot, item);
         LOG_INFO("module", "TofuBotsAdjustments: inventory: {} destroyed {} ({}) x{} at its player's order.", bot->GetName(), item->GetEntry(), name, count);
         bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
         return "Destroyed " + name + (count > 1 ? " x" + std::to_string(count) : "") + ".";
     }
 
-    std::string Do(Player* bot, Item* item, std::string const& verb, std::string const& argument)
+    std::string Do(Player* player, Player* bot, Item* item, std::string const& verb, std::string const& argument)
     {
         if (item->IsInTrade())
             return "It is trading that.";
@@ -668,8 +1064,12 @@ namespace
             return Move(bot, item, argument == "bank");
         if (verb == "place")
             return Place(bot, item, argument);
-        if (verb == "mark" && (argument == "on" || argument == "off"))
-            return Mark(bot, item, argument == "on");
+        if (verb == "mark")
+            return SetMark(player, bot, item, argument);
+        if (verb == "targets")
+            return Targets(player, bot, item);
+        if (verb == "apply")
+            return Apply(player, bot, item, argument);
         if (verb == "destroy")
             return Destroy(bot, item);
         return "";
@@ -722,10 +1122,19 @@ public:
         return true;
     }
 
-    static bool HandleClose(ChatHandler* handler)
+    static bool HandleClose(ChatHandler* handler, Optional<std::string> what)
     {
-        if (Player* player = Asker(handler))
-            watches.erase(player->GetGUID());
+        Player* player = Asker(handler);
+        if (!player)
+            return true;
+        auto const watch = watches.find(player->GetGUID());
+        if (watch == watches.end())
+            return true;
+        std::string const name = watch->second.name;
+        watches.erase(watch);
+        if (what && *what == "give")
+            if (Player* bot = FindOwnBot(player, name))
+                HandOver(player, bot);
         return true;
     }
 
@@ -744,10 +1153,10 @@ public:
         std::string text = "That item is gone.";
         if (TofuReception::Ignoring(bot))
             text = name + "'s Reception is off.";
-        else if (item && CannotBeUndone(item, verb) && !MayDecide(player, bot))
+        else if (item && CannotBeUndone(item, verb, argument.value_or("")) && !MayDecide(player, bot))
             text = NOT_YOURS;
         else if (item)
-            text = Do(bot, item, verb, argument.value_or(""));
+            text = Do(player, bot, item, verb, argument.value_or(""));
         if (!text.empty())
             Send(player, "S" + text);
         auto watch = watches.find(player->GetGUID());
@@ -764,14 +1173,16 @@ public:
 
     void OnStartup() override
     {
-        TofuBotItems::SetSellMarkCheck(IsMarked);
+        TofuBotItems::SetMarkCheck(HasMark);
+        TofuBots::OrderedCast::RegisterCallOff(TofuBots::OrderedCast::Owner::Inventory, CallOffApply);
         TofuBotItems::SetEquipOrder(EquipByChat);
-        LOG_INFO("module", "TofuBotsAdjustments: bot inventory window enabled (gear, bags, bank, and sell marks).");
+        LOG_INFO("module", "TofuBotsAdjustments: bot inventory window enabled (gear, bags, bank, marks, and items used on items).");
     }
 
     void OnUpdate(uint32 /*diff*/) override
     {
         uint32 const now = getMSTime();
+        WatchApplying();
         for (auto itr = watches.begin(); itr != watches.end();)
         {
             Watch& watch = itr->second;
@@ -803,8 +1214,22 @@ public:
     }
 };
 
+class TofuBotInventory_PlayerScript : public PlayerScript
+{
+public:
+    TofuBotInventory_PlayerScript() : PlayerScript("TofuBotInventory_PlayerScript", { PLAYERHOOK_ON_AFTER_MOVE_ITEM_FROM_INVENTORY }) {}
+
+    // By trade, mail, auction, or guild bank: an item that comes back later has no mark.
+    void OnPlayerAfterMoveItemFromInventory(Player* player, Item* item, uint8 /*bag*/, uint8 /*slot*/, bool /*update*/) override
+    {
+        if (player && item)
+            ClearMarks(player, item);
+    }
+};
+
 void AddSC_tofubots_inventory()
 {
+    new TofuBotInventory_PlayerScript();
     new TofuBotInventory_CommandScript();
     new TofuBotInventory_WorldScript();
 }

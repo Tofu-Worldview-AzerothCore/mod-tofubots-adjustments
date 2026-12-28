@@ -1,5 +1,5 @@
 /*
- * mod-tofubots-adjustments (Tofu Worldview): a cast a player ordered one of his bots to make ("qitem", "selfcast"): nothing the bot does by itself may break it, Follow included, until it is over. The rules hold for bots the controller runs live; elsewhere (battlegrounds, arenas, Controller.* below 2) only the retries and the reports do.
+ * mod-tofubots-adjustments (Tofu Worldview): a cast a player ordered one of his bots to make ("qitem", "selfcast", and an item used on another in Manage Inventory): nothing the bot does by itself may break it, Follow included, until it is over. The rules hold for bots the controller runs live; elsewhere (battlegrounds, arenas, Controller.* below 2) only the retries and the reports do.
  */
 
 #ifndef TOFUBOTS_ORDERED_CAST_H
@@ -18,6 +18,7 @@ namespace TofuBots::OrderedCast
     {
         QuestItem, // BotQuesting.cpp
         SelfCast,  // BotSpellbook.cpp
+        Inventory, // BotInventory.cpp: an item used on another item
         Count
     };
 

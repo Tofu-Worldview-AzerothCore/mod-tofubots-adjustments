@@ -27,8 +27,8 @@ namespace TofuBots::Containers
     // The spell a right click on it casts, or 0.
     uint32 UseSpell(Item* item);
 
-    // Uses it on the bot itself, through the client's handler. False when it has no spell to use.
-    bool Use(Player* bot, Item* item);
+    // Uses it on the bot itself, or on another item of the bot's, through the client's handler. False when it has no spell to use.
+    bool Use(Player* bot, Item* item, Item* target = nullptr);
 }
 
 #endif

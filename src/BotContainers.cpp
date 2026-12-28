@@ -115,14 +115,16 @@ namespace TofuBots::Containers
         bot->GetSession()->DoLootRelease(lootGuid);
     }
 
-    bool Use(Player* bot, Item* item)
+    bool Use(Player* bot, Item* item, Item* target)
     {
         uint32 const spellId = UseSpell(item);
         if (!spellId)
             return false;
         // As the client sends it: bag, slot, cast count, spell, item, glyph slot, cast flags, then the targets (none: the bot itself).
-        WorldPacket packet(CMSG_USE_ITEM, 1 + 1 + 1 + 4 + 8 + 4 + 1 + 4);
-        packet << item->GetBagSlot() << item->GetSlot() << uint8(1) << spellId << item->GetGUID() << uint32(0) << uint8(0) << uint32(TARGET_FLAG_NONE);
+        WorldPacket packet(CMSG_USE_ITEM, 1 + 1 + 1 + 4 + 8 + 4 + 1 + 4 + 9);
+        packet << item->GetBagSlot() << item->GetSlot() << uint8(1) << spellId << item->GetGUID() << uint32(0) << uint8(0) << uint32(target ? TARGET_FLAG_ITEM : TARGET_FLAG_NONE);
+        if (target)
+            packet << target->GetPackGUID();
         bot->GetSession()->HandleUseItemOpcode(packet);
         return true;
     }
