@@ -538,7 +538,7 @@ TofuBotsAdjustments.Tools.SearchRange = 1500
 ################################################################################
 # Riding and mounts
 #
-# Whisper or party chat "train riding" to a player's own bot: it learns the riding ranks up to its master's riding skill, and Cold Weather Flying when he has it, at the nearest riding trainer on its map, walking there, then does what "buy mount" does. "buy mount": it checks that it knows a mount for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%) and buys and learns the cheapest vendor mount of each kind it lacks. Both pay with the bot's own gold, do what the gold covers, and say what is missing. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
+# Whisper or party chat "train riding" to a player's own bot: it learns the riding ranks up to its master's riding skill, and Cold Weather Flying and Homeland Flying when he has them, at the nearest riding trainer on its map, walking there, then does what "buy mount" does. "buy mount": it checks that it knows a mount for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%) and buys and learns the cheapest vendor mount of each kind it lacks. Both pay with the bot's own gold, do what the gold covers, and say what is missing. Registration happens only when Enable is 1 at startup; .reload config to 0 stops the commands.
 ################################################################################
 
 #

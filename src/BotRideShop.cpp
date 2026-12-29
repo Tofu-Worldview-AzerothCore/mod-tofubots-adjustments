@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): "train riding" and "buy mount" for a player's own bots (altbots, class bots, autonomous alts while grouped with him).
  *
- * "train riding": the bot learns every riding rank up to its master's riding skill, and Cold Weather Flying when he knows it, at the nearest riding trainers on its map, then does what "buy mount" does (also with nothing left to train). "buy mount": the bot checks that it knows a mount fast enough for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%; a druid's flight form counts as its flyer) and, for each kind it lacks, buys and learns the cheapest one a vendor on its map sells for gold (the nearest vendor on a tie).
+ * "train riding": the bot learns every riding rank up to its master's riding skill, and Cold Weather Flying and Homeland Flying when he knows them, at the nearest riding trainers on its map, then does what "buy mount" does (also with nothing left to train). "buy mount": the bot checks that it knows a mount fast enough for its riding skill (75: ground 60%; 150: ground 100%; 225: ground 100% and flying 150%; 300: ground 100% and flying 280%; a druid's flight form counts as its flyer) and, for each kind it lacks, buys and learns the cheapest one a vendor on its map sells for gold (the nearest vendor on a tie).
  *
  * Both run once per command and pay with the bot's own gold: the bot does what its gold covers, cheapest first, and says at once what is left out and why (gold, level, or no trainer or vendor in range). It walks to each stop, on foot, as an override of its stance and movement mode (BotTools.h): "stop profession", any movement command of the master, or another profession job ends it.
  *
@@ -95,17 +95,18 @@ namespace
     struct RidingSpell
     {
         uint32 spell;
-        uint32 skill; // the riding skill it gives; 0 for Cold Weather Flying
+        uint32 skill; // the riding skill it gives; 0 for Cold Weather Flying and Homeland Flying
         char const* name;
     };
 
-    // In the order they are bought: Cold Weather Flying (1000g) before Artisan (5000g).
+    // In the order they are bought: Cold Weather Flying (1000g) before Artisan (5000g), and Homeland Flying (3500g, the old world) last.
     constexpr RidingSpell RIDING_SPELLS[] = {
         { 33388, RIDING_APPRENTICE, "Apprentice Riding" },
         { 33391, RIDING_JOURNEYMAN, "Journeyman Riding" },
         { 34090, RIDING_EXPERT, "Expert Riding" },
         { 54197, 0, "Cold Weather Flying" },
         { 34091, RIDING_ARTISAN, "Artisan Riding" },
+        { 900100, 0, "Homeland Flying" },
     };
 
     struct Settings
