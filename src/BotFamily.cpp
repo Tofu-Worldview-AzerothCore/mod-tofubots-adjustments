@@ -3,7 +3,7 @@
  *
  * A player who is no GM may bring along characters of his own account, of the accounts it shares with, and of the accounts in his families, nobody else's. The playerbots fork asks MayUse through TofuFamily.h for every login and every order.
  * Account sharing: two accounts may use all of each other's characters. One asks, the other accepts, and either side can end it.
- * Family: everyone in it may use everyone's characters. An account can be in several, and members of one share nothing with those of another. Only the founder invites and removes accounts, and nobody is in one without having accepted, except when a GM adds an account.
+ * Family: everyone in it may use everyone's characters. An account can be in several, and members of one share nothing with those of another. Only the founder invites and removes accounts and renames the family, and nobody is in one without having accepted, except when a GM adds an account.
  * Whoever is asked gets a chat line and, with TofuBot, a popup, at once or 10 s after the next login. A bot can never answer. Asking opens the asker's own account too, so nothing asks by itself: a player who tries to add someone else's character is only told how, and TofuBot offers it (Suggest).
  * GM accounts are in no family and share with nobody: a GM may add anyone, and a GM's characters are nobody's bots.
  * Login names are never shown. An account shows as Guild Wealth shows it: the first and last character of its name, or its initial and number when it is in TofuBotsAdjustments.Family.ShortAccounts (ShortName).
@@ -338,6 +338,14 @@ namespace
         SaveMember(family.id, founder);
         std::unique_lock<std::shared_mutex> const lock(familyLock);
         return families[family.id] = std::move(family);
+    }
+
+    // Requests name the family by its ID, so open ones stay good.
+    void Rename(Family& family, std::string name)
+    {
+        CharacterDatabase.Execute("UPDATE tofubots_family SET name = '{}' WHERE id = {}", name, family.id);
+        std::unique_lock<std::shared_mutex> const lock(familyLock);
+        family.name = std::move(name);
     }
 
     void AddMember(Family& family, Member const& member)
@@ -907,6 +915,7 @@ public:
             { "unblock", HandleUnblock, SEC_PLAYER, Console::No },
             { "leave", HandleLeave, SEC_PLAYER, Console::No },
             { "remove", HandleRemove, SEC_PLAYER, Console::No },
+            { "rename", HandleRename, SEC_PLAYER, Console::No },
             { "disband", HandleDisband, SEC_PLAYER, Console::No },
             { "add", HandleAdd, SEC_GAMEMASTER, Console::No },
         };
@@ -1200,6 +1209,46 @@ public:
             Tell(player, name + "'s account is not in " + family->name + ".");
         else
             TakeOut(player, *family, account, name + "'s account is no longer in the family " + family->name + ".", "You removed " + name + "'s account from " + family->name + ".");
+        return true;
+    }
+
+    // Names can hold spaces but no slash, so a slash stands between the old and the new one.
+    static bool HandleRename(ChatHandler* handler, Tail text)
+    {
+        Player* player = Asker(handler);
+        if (!player)
+            return true;
+        std::string_view const words = text;
+        std::size_t const slash = words.find('/');
+        if (slash == std::string_view::npos)
+        {
+            Tell(player, "Type .family rename <family> / <new name>.");
+            return true;
+        }
+        ::Family* family = OwnFamily(player, words.substr(0, slash), true);
+        if (!family)
+            return true;
+        std::string const name = Trim(words.substr(slash + 1));
+        ::Family const* taken = FindFamily(name);
+        if (!IsValidName(name))
+            Tell(player, "A name has up to 32 letters, digits, and spaces.");
+        else if (name == family->name)
+            Tell(player, "The family is already called " + name + ".");
+        else if (taken && taken != family)
+            Tell(player, "There is already a family called " + taken->name + ".");
+        else
+        {
+            std::string const old = family->name;
+            Rename(*family, name);
+            LOG_INFO("module", "TofuBotsAdjustments: family {} renamed from {} to {} by {}.", family->id, old, name, player->GetName());
+            TellFamily(*family, "Your family " + old + " is now called " + name + ".", player->GetSession()->GetAccountId());
+            Tell(player, "The family " + old + " is now called " + name + ".");
+            Changed(*family);
+            for (auto const& [pair, request] : requests)
+                if (request.family == family->id)
+                    Changed(request.to);
+            Changed(player->GetSession()->GetAccountId());
+        }
         return true;
     }
 
