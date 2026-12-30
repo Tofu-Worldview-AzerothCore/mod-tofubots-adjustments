@@ -73,6 +73,7 @@
 #include "BotController.h"
 #include "BotOrderedCast.h"
 #include "BotQuestTally.h"
+#include "BotRearmReport.h"
 #include "BotRideReport.h"
 #include "BotRiding.h"
 #include "BotOrders.h"
@@ -96,6 +97,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace
@@ -1501,11 +1503,18 @@ namespace
             {
                 if (!swap->seated)
                     NoteLanceSeated(bot->GetGUID());
+                TofuBots::RearmReport::Drop(bot);
                 return false;
             }
             if (HasJob(bot->GetGUID()))
+            {
+                TofuBots::RearmReport::Drop(bot);
                 return false;
-            return swap->seated || !swap->clickMs || getMSTimeDiff(swap->clickMs, getMSTime()) > SEAT_GRACE_MS;
+            }
+            if (!swap->seated && swap->clickMs && getMSTimeDiff(swap->clickMs, getMSTime()) <= SEAT_GRACE_MS)
+                return false;
+            TofuBots::RearmReport::Begin(bot);
+            return true;
         }
     };
 
@@ -2404,7 +2413,7 @@ namespace
         }
     };
 
-    // Puts back the weapons the lance replaced: the main hand into its slot (the lance goes to the main hand's place in the bags), then the off hand.
+    // Puts back the weapons the lance replaced: the main hand into its slot (the lance goes to the main hand's place in the bags), then the off hand. How it went goes into the master's re-equip report (BotRearmReport.h).
     class TofuLanceRestoreAction : public Action
     {
     public:
@@ -2412,33 +2421,37 @@ namespace
 
         bool Execute(Event /*event*/) override
         {
-            std::optional<LanceSwap> swap = GetLanceSwap(bot->GetGUID());
+            // The core refuses a weapon swap now: the record stays, and it tries again.
+            if (TofuBots::RearmReport::MustWait(bot))
+                return false;
+            std::optional<LanceSwap> const swap = GetLanceSwap(bot->GetGUID());
             DropLanceSwap(bot->GetGUID());
             if (!swap)
                 return false;
-            Item* mainHand = swap->mainHand ? bot->GetItemByGuid(swap->mainHand) : nullptr;
-            Item* offHand = swap->offHand ? bot->GetItemByGuid(swap->offHand) : nullptr;
-            std::vector<std::string> back;
-            if (mainHand && !mainHand->IsEquipped())
-            {
-                EquipToSlot(bot, mainHand, EQUIPMENT_SLOT_MAINHAND);
-                if (mainHand->IsEquipped())
-                    back.push_back(ChatHelper::FormatItem(mainHand->GetTemplate()));
-            }
-            if (offHand && !offHand->IsEquipped())
-            {
-                EquipToSlot(bot, offHand, EQUIPMENT_SLOT_OFFHAND);
-                if (offHand->IsEquipped())
-                    back.push_back(ChatHelper::FormatItem(offHand->GetTemplate()));
-            }
-            if (back.empty())
-            {
-                if ((swap->mainHand && !mainHand) || (swap->offHand && !offHand))
-                    TofuBotReport::Say(bot, "Could not find the weapons to put back on");
-                return false;
-            }
-            TofuBotReport::Say(bot, "Put weapons back on", back.size() == 1 ? back[0] : back[0] + " and " + back[1]);
-            return true;
+            Item* const mainHand = swap->mainHand ? bot->GetItemByGuid(swap->mainHand) : nullptr;
+            Item* const offHand = swap->offHand ? bot->GetItemByGuid(swap->offHand) : nullptr;
+            bool changed = false;
+            for (auto const& [item, slot] : { std::pair{ mainHand, EQUIPMENT_SLOT_MAINHAND }, std::pair{ offHand, EQUIPMENT_SLOT_OFFHAND } })
+                if (item && !item->IsEquipped())
+                {
+                    EquipToSlot(bot, item, slot);
+                    changed = changed || item->IsEquipped();
+                }
+
+            Item* const lance = bot->GetItemByGuid(swap->lance);
+            if (swap->mainHand && !mainHand)
+                TofuBots::RearmReport::Failed(bot, "weapon is gone");
+            else if (mainHand && !mainHand->IsEquipped())
+                TofuBots::RearmReport::Failed(bot, TofuBots::RearmReport::Why(bot, mainHand, EQUIPMENT_SLOT_MAINHAND));
+            else if (!swap->mainHand && lance && lance->IsEquipped())
+                TofuBots::RearmReport::Failed(bot, "had no weapon");
+            else if (swap->offHand && !offHand)
+                TofuBots::RearmReport::Failed(bot, "off hand is gone");
+            else if (offHand && !offHand->IsEquipped())
+                TofuBots::RearmReport::Failed(bot, "off hand: " + TofuBots::RearmReport::Why(bot, offHand, EQUIPMENT_SLOT_OFFHAND));
+            else
+                TofuBots::RearmReport::Done(bot);
+            return changed;
         }
     };
 

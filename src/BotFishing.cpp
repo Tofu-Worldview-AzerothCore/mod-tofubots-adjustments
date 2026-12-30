@@ -7,7 +7,7 @@
  * "stop fishing" and the other stop commands (BotTools.cpp) end the loop: buff, cast, and trip at once, nothing else.
  * The loop is an override of the bot's stance and movement mode (BotTools.h): it changes no strategy, a movement command of the master (Follow included, also with the buff on) ends it, and afterwards the bot follows, or walks back to its Stay or Guard spot.
  * While it fishes it holds a fishing pole (the weapons it took off are stored in tofubots_bot_toggles, toggle "fishing gear"; a bot already holding a pole stores "0:0", put its best weapons back) and casts mod-autofish's Auto-Fishing (900020) again whenever the buff Fishing the Day Away... (900021) ends. While that record exists, the sale and deposit (the loop's bag trips, and mod-autonomous-altbots' own when the player opens a vendor or guild bank) skip the put-away weapons and every other weapon, shield, or off-hand item of common quality or better (TofuAutonomousAlt::SetHeldItemCheck), and multiplier "tofu fishing" keeps stock "equip upgrades packet action" from swapping the pole for a weapon.
- * Trigger "tofu fishing restore" is part of Default, whatever ended the fishing: an own bot with a fishing pole or another profession tool in its main hand, in a fight or with no fishing or gathering under way, puts the stored weapons back, else its best weapon from its bags. It says nothing.
+ * Trigger "tofu fishing restore" is part of Default, whatever ended the fishing: an own bot with a fishing pole or another profession tool in its main hand, in a fight or with no fishing or gathering under way, puts the stored weapons back, else its best weapon from its bags. How it went goes into its master's re-equip report (BotRearmReport.h), except a swap that worked for a fight after which it fishes or gathers on.
  *
  * No playerbots file is edited: the strategy "tofu fishing", its triggers, and its actions are registered into the ten class registries on the first world tick (only when TofuBotsAdjustments.Fishing.Enable is 1 at startup), and "+tofu fishing" is appended to playerbots' CombatStrategies and NonCombatStrategies every tick so it survives strategy resets. Random bots are built from the RandomBot lists and never get it.
  */
@@ -62,6 +62,7 @@
 #include "WarriorAiObjectContext.h"
 
 #include "BotContainers.h"
+#include "BotRearmReport.h"
 #include "BotToggles.h"
 #include "BotTools.h"
 #include "TofuAutonomousAlt.h"
@@ -77,6 +78,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -319,33 +321,75 @@ namespace
         return best;
     }
 
-    // Default: the stored weapons back into their slots (the pole goes to the main hand's place in the bags), and forgotten. When a tool is still in the main hand afterwards (nothing was stored, or a stored weapon is gone), the best weapon from the bags: anything rather than a pole, only an upgrade over a tool that is a weapon too. False when nothing changed.
-    bool Rearm(Player* bot, PlayerbotAI* botAI)
+    // How putting the weapons back went.
+    struct RearmResult
     {
+        enum class Outcome
+        {
+            Nothing, // no record, and no better weapon than the tool it holds: nothing to tell
+            Done,
+            Failed
+        };
+
+        Outcome outcome = Outcome::Nothing;
+        bool changed = false; // the main hand holds something else now
+        std::string detail;   // for the re-equip report (BotRearmReport.h)
+    };
+
+    // Default: the stored weapons back into their slots (the pole goes to the main hand's place in the bags), and forgotten. When a tool is still in the main hand afterwards (nothing was stored, or a stored weapon is gone), the best weapon from the bags: anything rather than a pole, only an upgrade over a tool that is a weapon too.
+    RearmResult Rearm(Player* bot, PlayerbotAI* botAI)
+    {
+        using Outcome = RearmResult::Outcome;
         StoredGear const gear = GetStoredGear(bot);
         Item* const before = InHand(bot, EQUIPMENT_SLOT_MAINHAND);
+        Item* const ownMain = FindOwnItem(bot, gear.mainHand);
+        Item* const ownOff = FindOwnItem(bot, gear.offHand);
         if (gear.stored)
         {
             TofuBots::Toggles::Set(bot->GetGUID().GetCounter(), GEAR_TOGGLE, false);
-            for (auto const& [low, slot] : { std::pair{ gear.mainHand, EQUIPMENT_SLOT_MAINHAND }, std::pair{ gear.offHand, EQUIPMENT_SLOT_OFFHAND } })
+            for (auto const& [low, item, slot] : { std::tuple{ gear.mainHand, ownMain, EQUIPMENT_SLOT_MAINHAND }, std::tuple{ gear.offHand, ownOff, EQUIPMENT_SLOT_OFFHAND } })
             {
-                Item* item = FindOwnItem(bot, low);
                 if (item && !item->IsEquipped())
                     EquipToSlot(bot, item, slot);
                 else if (low && !item)
                     LOG_INFO("module", "TofuBotsAdjustments: {} no longer has the weapon it took off for its fishing pole (item GUID {}).", bot->GetName(), low);
             }
         }
+        Item* picked = nullptr;
         if (Item* held = InHand(bot, EQUIPMENT_SLOT_MAINHAND); IsTool(held))
         {
-            if (Item* weapon = BestFor(bot, botAI, EQUIPMENT_SLOT_MAINHAND, IsFishingPole(held) ? nullptr : held, IsFishingPole(held)))
-                EquipToSlot(bot, weapon, EQUIPMENT_SLOT_MAINHAND);
+            picked = BestFor(bot, botAI, EQUIPMENT_SLOT_MAINHAND, IsFishingPole(held) ? nullptr : held, IsFishingPole(held));
+            if (picked)
+                EquipToSlot(bot, picked, EQUIPMENT_SLOT_MAINHAND);
             // A pole is two-handed, so a bot that held one has an empty off hand.
             if (IsFishingPole(held) && !held->IsEquipped() && !InHand(bot, EQUIPMENT_SLOT_OFFHAND))
                 if (Item* offHand = BestFor(bot, botAI, EQUIPMENT_SLOT_OFFHAND, nullptr, false))
                     EquipToSlot(bot, offHand, EQUIPMENT_SLOT_OFFHAND);
         }
-        return InHand(bot, EQUIPMENT_SLOT_MAINHAND) != before;
+
+        // What it holds now decides, not what was tried.
+        Item* const now = InHand(bot, EQUIPMENT_SLOT_MAINHAND);
+        RearmResult result;
+        result.changed = now != before;
+        std::string const mainWhy = !gear.mainHand || (ownMain && ownMain->IsEquipped()) ? "" : ownMain ? TofuBots::RearmReport::Why(bot, ownMain, EQUIPMENT_SLOT_MAINHAND) : "weapon is gone";
+        if (IsFishingPole(now))
+        {
+            result.outcome = Outcome::Failed;
+            result.detail = !mainWhy.empty() ? mainWhy : picked ? TofuBots::RearmReport::Why(bot, picked, EQUIPMENT_SLOT_MAINHAND) : "no other weapon";
+        }
+        else if (!mainWhy.empty())
+        {
+            result.outcome = now ? Outcome::Done : Outcome::Failed;
+            result.detail = !now ? mainWhy : ownMain ? "other weapon, own: " + mainWhy : "other weapon, own is gone";
+        }
+        else if (gear.offHand && !(ownOff && ownOff->IsEquipped()) && !InHand(bot, EQUIPMENT_SLOT_OFFHAND))
+        {
+            result.outcome = Outcome::Failed;
+            result.detail = ownOff ? "off hand: " + TofuBots::RearmReport::Why(bot, ownOff, EQUIPMENT_SLOT_OFFHAND) : "off hand is gone";
+        }
+        else if (gear.stored || result.changed)
+            result.outcome = Outcome::Done;
+        return result;
     }
 
     // Equips a fishing pole when none is in the main hand, storing the weapons it replaced. Returns false with the text to say.
@@ -1104,6 +1148,21 @@ namespace
 
     std::mutex rearmLock;
     std::unordered_map<ObjectGuid, uint32> rearmFailed; // no weapon to put on: when it last looked
+    constexpr uint32 QUIET_SWAP_MS = 10 * IN_MILLISECONDS;
+
+    // Weapons put on for a fight without a word, because the fishing would go on after it.
+    struct QuietSwap
+    {
+        uint32 timeMs = 0;
+        std::string detail;
+    };
+    std::unordered_map<ObjectGuid, QuietSwap> quietSwaps;
+
+    // It fishes or gathers on after the fight it takes its weapons for.
+    bool GoesOn(Player* bot, PlayerbotAI* botAI)
+    {
+        return IsFishingBot(bot, botAI) && (LoopOn(bot) || TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Harvest));
+    }
 
     // Part of Default, and of a fight while it fishes: something of a profession in the main hand, or weapons it took off for a pole.
     class TofuFishingRestoreTrigger : public Trigger
@@ -1121,11 +1180,21 @@ namespace
             // It uses the tool now, for an order or beside its master (stock, off with Playerbots.EnableFishingWithMaster = 0).
             if (!TofuBots::Tools::Fighting(bot) && botAI->HasStrategy("master fishing", BOT_STATE_NON_COMBAT))
                 return false;
-            if (!TofuBots::Tools::Fighting(bot) && own && (LoopOn(bot) || TofuBots::Tools::JobRuns(bot, TofuBots::Tools::Job::Harvest)))
+            bool const goesOn = GoesOn(bot, botAI);
+            if (!TofuBots::Tools::Fighting(bot) && goesOn)
+            {
+                TofuBots::RearmReport::Drop(bot);
                 return false;
-            std::lock_guard<std::mutex> guard(rearmLock);
-            auto const itr = rearmFailed.find(bot->GetGUID());
-            return itr == rearmFailed.end() || getMSTimeDiff(itr->second, getMSTime()) >= REARM_RETRY_MS;
+            }
+            {
+                std::lock_guard<std::mutex> guard(rearmLock);
+                auto const itr = rearmFailed.find(bot->GetGUID());
+                if (itr != rearmFailed.end())
+                    return getMSTimeDiff(itr->second, getMSTime()) >= REARM_RETRY_MS;
+            }
+            if (!goesOn && (HasStoredGear(bot) || IsFishingPole(InHand(bot, EQUIPMENT_SLOT_MAINHAND))))
+                TofuBots::RearmReport::Begin(bot);
+            return true;
         }
     };
 
@@ -1147,8 +1216,19 @@ namespace
             bot->InterruptNonMeleeSpells(false);
         ForgetFishing(bot->GetGUID());
         SetLoopOff(bot);
-        std::lock_guard<std::mutex> guard(rearmLock);
-        rearmFailed.erase(bot->GetGUID());
+        std::optional<QuietSwap> swap;
+        {
+            std::lock_guard<std::mutex> guard(rearmLock);
+            rearmFailed.erase(bot->GetGUID());
+            if (auto const itr = quietSwaps.find(bot->GetGUID()); itr != quietSwaps.end())
+            {
+                swap = itr->second;
+                quietSwaps.erase(itr);
+            }
+        }
+        // The fight ended the fishing after all, and its weapons are on already: that is told now.
+        if (swap && getMSTimeDiff(swap->timeMs, getMSTime()) < QUIET_SWAP_MS && !HasStoredGear(bot) && !IsFishingPole(InHand(bot, EQUIPMENT_SLOT_MAINHAND)))
+            TofuBots::RearmReport::Done(bot, swap->detail);
         return true;
     }
 
@@ -1215,16 +1295,28 @@ namespace
         {
             ReelIn(bot);
             // The core refuses a weapon swap now: the record stays, and it tries again at the next check.
-            if (bot->IsNonMeleeSpellCast(false) || bot->HasUnitState(UNIT_STATE_STUNNED) || bot->HasUnitFlag(UNIT_FLAG_DISARMED))
+            if (TofuBots::RearmReport::MustWait(bot))
                 return false;
             // A fight keeps the fishing loop on: it goes on after it (the trigger leaves loop bots out of combat to the loop).
-            bool const changed = Rearm(bot, botAI);
-            std::lock_guard<std::mutex> guard(rearmLock);
-            if (changed)
-                rearmFailed.erase(bot->GetGUID());
-            else
-                rearmFailed[bot->GetGUID()] = getMSTime();
-            return changed;
+            RearmResult const result = Rearm(bot, botAI);
+            bool const goesOn = GoesOn(bot, botAI);
+            bool first = false; // a failure is told once, not at every retry
+            {
+                std::lock_guard<std::mutex> guard(rearmLock);
+                first = !rearmFailed.count(bot->GetGUID());
+                if (result.changed)
+                    rearmFailed.erase(bot->GetGUID());
+                else
+                    rearmFailed[bot->GetGUID()] = getMSTime();
+                quietSwaps.erase(bot->GetGUID());
+                if (goesOn && result.outcome == RearmResult::Outcome::Done)
+                    quietSwaps[bot->GetGUID()] = { getMSTime(), result.detail };
+            }
+            if (result.outcome == RearmResult::Outcome::Failed && (first || result.changed))
+                TofuBots::RearmReport::Failed(bot, result.detail);
+            else if (result.outcome == RearmResult::Outcome::Done && !goesOn)
+                TofuBots::RearmReport::Done(bot, result.detail);
+            return result.changed;
         }
     };
 
@@ -1900,6 +1992,7 @@ public:
         {
             std::lock_guard<std::mutex> guard(rearmLock);
             rearmFailed.erase(player->GetGUID());
+            quietSwaps.erase(player->GetGUID());
         }
         // Fishing ends with the session. The gear record stays, so the restore trigger puts its weapons back on at the next login.
         if (LoopOn(player))
