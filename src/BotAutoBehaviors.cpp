@@ -1,7 +1,7 @@
 /*
  * mod-tofubots-adjustments (Tofu Worldview): the automatic behaviors a player can turn off per bot: guild bank deposit, sell and restock, hearthstone sync, class spells, talent points, better gear, Rest Up, riding, looting, and loot rolls. Off stops only what happens by itself; the bot's commands still do it. No conf keys.
  *
- * Most are on or off, on by default but for riding. Two are a choice of several: Equip Better Items (off, soulbound, traded, anything; soulbound by default) and Roll for Loot (upgrades, greedy, unneeding; upgrades by default). Only what differs from the default is stored, per bot (BotToggles.h): "auto off <key>", "auto on <key>" for one that starts off, and "auto pick <key>" with the option's word. Equip's Off is "auto off equip".
+ * Most are on or off, on by default but for riding and looting. Two are a choice of several: Equip Better Items (off, soulbound, traded, anything; soulbound by default) and Roll for Loot (upgrades, greedy, unneeding; upgrades by default). Only what differs from the default is stored, per bot (BotToggles.h): "auto off <key>", "auto on <key>" for one that starts off, and "auto pick <key>" with the option's word. Equip's Off is "auto off equip".
  *
  * Gear handed over in a trade: when a player accepts a trade with one of his bots, the items on his side are noted by GUID, in memory; the note means something only once the item is in the bot's bags.
  *
@@ -69,7 +69,7 @@ namespace
         { AutoBehavior::Equip, "equip", "Equip Better Items", true, { "off", "soulbound", "traded", "anything" }, 1 },
         { std::nullopt, "rest", "Rest Up" },
         { std::nullopt, "riding", "Train Riding", false },
-        { std::nullopt, "loot", "Loot Nearby" },
+        { std::nullopt, "loot", "Loot Nearby", false },
         { std::nullopt, "roll", "Roll for Loot", true, { "upgrades", "greedy", "unneeding" }, 0 },
     };
     static_assert(std::size(BEHAVIORS) == static_cast<std::size_t>(AutoBehavior::Count) + 4);
@@ -347,7 +347,7 @@ public:
         TofuGearRules::SetWearLookup(WearOf);
         TofuGearRules::SetTradedLookup(WasTraded);
         TofuGearRules::SetRollLookup(RollOf);
-        LOG_INFO("module", "TofuBotsAdjustments: automatic behaviors can be set per bot ({} of them; riding starts off, gear on soulbound, rolls on upgrades).", std::size(BEHAVIORS));
+        LOG_INFO("module", "TofuBotsAdjustments: automatic behaviors can be set per bot ({} of them; riding and looting start off, gear on soulbound, rolls on upgrades).", std::size(BEHAVIORS));
     }
 };
 

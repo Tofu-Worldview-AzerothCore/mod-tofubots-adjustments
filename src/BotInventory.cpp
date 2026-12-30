@@ -64,6 +64,7 @@ namespace
     char const* const ADDON_PREFIX = "TofuBag";
     constexpr std::size_t ADDON_MAX = 240;
     char const* const NOT_YOURS = "Only on characters of your own or a linked account.";
+    char const* const NOT_CLASS_BOTS = "Not on a class bot. This only works on altbots.";
     constexpr uint32 CHECK_MS = 1000;
     constexpr uint32 MISSING_MS = 15000; // a bot in a loading screen is not in the world for a while
 
@@ -487,14 +488,19 @@ namespace
         }
     }
 
-    // Destroying an item and binding one is for characters of the player's own account and accounts linked with it: a guildmate's character can be his bot too, and a class bot is nobody's. The same goes for taking its items. Marking for sale or for the guild bank works on every own bot.
+    // Destroying an item and binding one is for characters of the player's own account and accounts linked with it: a guildmate's character can be his bot too, and a class bot is nobody's. The same goes for taking its items. A GM account is linked with nobody and may bring any character along (TofuFamily::MayBecomeMaster), so it decides about every bot but class bots. Marking for sale or for the guild bank works on every own bot.
     bool MayDecide(Player* player, Player* bot)
     {
         uint32 const account = player->GetSession()->GetAccountId();
         uint32 const owner = bot->GetSession()->GetAccountId();
+        if (TofuBots::GetBotType(bot) == TofuBots::BotType::AddclassBot)
+            return false;
         PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(player);
-        return account == owner || (mgr && sPlayerbotAIConfig.AllowTrustedAccountBots && mgr->IsAccountLinked(owner, account));
+        return account == owner || player->GetSession()->GetSecurity() >= SEC_GAMEMASTER || (mgr && sPlayerbotAIConfig.AllowTrustedAccountBots && mgr->IsAccountLinked(owner, account));
     }
+
+    // What he is told when MayDecide says no.
+    char const* WhyNotHis(Player* bot) { return TofuBots::GetBotType(bot) == TofuBots::BotType::AddclassBot ? NOT_CLASS_BOTS : NOT_YOURS; }
 
     bool CannotBeUndone(Item* item, std::string const& verb, std::string const& argument = "")
     {
@@ -559,7 +565,7 @@ namespace
         if (item->IsInTrade())
             return "Cannot equip " + NameOf(item) + ": it is in a trade.";
         if (CannotBeUndone(item, "equip") && (!asker || !MayDecide(asker, bot)))
-            return NOT_YOURS;
+            return WhyNotHis(bot);
         if (item->IsBag())
             return std::nullopt;
         std::string const said = Equip(bot, item, slot == NULL_SLOT ? std::nullopt : std::optional<uint8>(slot));
@@ -844,7 +850,7 @@ namespace
         if (marked.empty() || TofuReception::Ignoring(bot))
             return;
         if (!MayDecide(player, bot))
-            return TofuBotReport::Say(bot, "Kept what is marked to trade", "only from characters of your own or a linked account");
+            return TofuBotReport::Say(bot, "Kept what is marked to trade", TofuBots::GetBotType(bot) == TofuBots::BotType::AddclassBot ? "class bots give nothing away" : "only from characters of your own or a linked account");
         if (!sScriptMgr->OnPlayerCanInitTrade(bot, player))
             return TofuBotReport::Say(bot, "Kept what is marked to trade", "you two may not trade");
 
@@ -943,7 +949,7 @@ namespace
         if (std::string const ask = NeedsYes(spell, target); !ask.empty() && !agreed)
         {
             if (!MayDecide(player, bot))
-                return NOT_YOURS;
+                return WhyNotHis(bot);
             Send(player, "A" + std::to_string(item->GetGUID().GetCounter()) + "^" + std::to_string(guidLow) + "^" + ask);
             return "";
         }
@@ -1154,7 +1160,7 @@ public:
         if (TofuReception::Ignoring(bot))
             text = name + "'s Reception is off.";
         else if (item && CannotBeUndone(item, verb, argument.value_or("")) && !MayDecide(player, bot))
-            text = NOT_YOURS;
+            text = WhyNotHis(bot);
         else if (item)
             text = Do(player, bot, item, verb, argument.value_or(""));
         if (!text.empty())
