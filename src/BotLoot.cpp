@@ -9,6 +9,8 @@
  *
  * A target a bot is done with is left alone for a while by its automatic looting, so what it may not take does not draw it back.
  *
+ * The player's own copies: nobody but he can take them, so an order also puts those from corpses within RANGE yards of him into his bags. When the bots that heard the order are done, he is told what a corpse still holds and for whom (Press, below).
+ *
  * Flags: in Warsong Gulch, for bots the controller runs there, an order goes for a flag first: the enemy's in its base or on the ground, or ours on the ground. Every bot that heard the order runs for it at once, without claims, also in a fight, and the first to click it has it. By itself a bot never touches a flag. With it, it scores within 25 yards of its own flag (the playerbots fork's "check flag", let through by the controller).
  *
  * It is one of the jobs in BotTools.h: Follow, Stay, Guard, Stop, or another job ends it. On Stay it takes only what is in reach, on Guard only what is within the leash of its spot.
@@ -18,8 +20,10 @@
 
 #include "Battleground.h"
 #include "BattlegroundWS.h"
+#include "Creature.h"
 #include "DBCStores.h"
 #include "GameObject.h"
+#include "Group.h"
 #include "Log.h"
 #include "LootMgr.h"
 #include "ObjectAccessor.h"
@@ -33,6 +37,7 @@
 #include "WorldSession.h"
 
 #include "ChatCommandTrigger.h"
+#include "ChatHelper.h"
 #include "DKAiObjectContext.h"
 #include "DruidAiObjectContext.h"
 #include "Event.h"
@@ -51,6 +56,7 @@
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
 
+#include "BotChannel.h"
 #include "BotController.h"
 #include "BotOrders.h"
 #include "BotRiding.h"
@@ -60,10 +66,13 @@
 #include "TofuBotsCommon.h"
 
 #include <algorithm>
+#include <list>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace
@@ -87,6 +96,8 @@ namespace
     constexpr uint32 CORPSE_REST_MS = 600000;  // left alone by itself after a visit: a corpse is gone by then
     constexpr uint32 OBJECT_REST_MS = 30000;   // an object may respawn under the same GUID
     constexpr uint32 FAILED_REST_MS = 300000;  // it could not reach or open it
+    constexpr uint32 PRESS_MS = 3000;          // orders this close together are one press; what is left is told no sooner
+    constexpr size_t MAX_NAMES = 3;            // of the characters an item is left for
 
     enum class Kind
     {
@@ -121,7 +132,16 @@ namespace
         uint32 restMs = 0; // and how long the target is left alone
     };
 
+    // One Loot Nearby order of a player to any number of his bots. The bots note it, the world thread carries it out.
+    struct Press
+    {
+        uint32 startMs = 0;
+        bool collected = false;              // his own copies were looked for
+        std::unordered_set<ObjectGuid> bots; // that heard it
+    };
+
     std::mutex lootLock; // everything below
+    std::unordered_map<ObjectGuid, Press> presses;                               // by player
     std::unordered_map<ObjectGuid, Job> jobs;                                    // by bot
     std::unordered_map<ObjectGuid, std::unordered_map<ObjectGuid, Visit>> visited; // by bot and target
     std::unordered_map<ObjectGuid, uint32> looks;                                // by bot: the last look by itself
@@ -364,6 +384,276 @@ namespace
         Put(bot->GetGUID(), job);
     }
 
+    void NotePress(ObjectGuid master, ObjectGuid bot)
+    {
+        uint32 const now = getMSTime();
+        std::lock_guard<std::mutex> guard(lootLock);
+        Press& press = presses[master];
+        if (press.bots.empty() || getMSTimeDiff(press.startMs, now) >= PRESS_MS)
+            press = Press{ now, false, {} };
+        press.bots.insert(bot);
+    }
+
+    // The dead creatures near the player that still hold loot his group (or he alone) has the right to.
+    std::vector<Creature*> HeldCorpses(Player* master)
+    {
+        std::vector<Creature*> held;
+        std::list<Creature*> dead;
+        master->GetDeadCreatureListInGrid(dead, RANGE);
+        for (Creature* creature : dead)
+        {
+            if (!creature || creature->getDeathState() != DeathState::Corpse || !creature->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) || creature->loot.isLooted() || !creature->InSamePhase(master))
+                continue;
+            if (creature->loot.loot_type == LOOT_SKINNING || creature->loot.loot_type == LOOT_PICKPOCKETING)
+                continue;
+            Group* const recipients = creature->GetLootRecipientGroup();
+            if (recipients ? recipients != master->GetGroup() : creature->GetLootRecipient() != master)
+                continue;
+            held.push_back(creature);
+        }
+        return held;
+    }
+
+    // Whether the player, or anybody in his group, has the loot window of the creature open.
+    bool HasWindowOpen(Player* master, Creature* creature)
+    {
+        if (master->GetLootGUID() == creature->GetGUID())
+            return true;
+        if (Group* group = master->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* member = ref->GetSource(); member && member->GetLootGUID() == creature->GetGUID())
+                    return true;
+        return false;
+    }
+
+    // Puts the player's own copies in this corpse into his bags, with the core's own loot function. An item everyone gets a copy of is his; an item there is only one of is taken with single, once the bots had their chance. Never what is under a roll.
+    void TakeOwnCopies(Player* master, Creature* creature, bool single, std::vector<std::pair<uint32, uint32>>& taken)
+    {
+        Loot& loot = creature->loot;
+        if (!loot.hasItemFor(master) || !master->isAllowedToLoot(creature) || !sScriptMgr->OnAllowedToLootContainerCheck(master, creature->GetGUID()))
+            return;
+        Group* const group = master->GetGroup();
+        bool const freeForAll = !group || group->GetLootMethod() == FREE_FOR_ALL;
+        uint32 const slots = std::min<uint32>(loot.GetMaxSlotInLootFor(master), 255);
+        for (uint32 slot = 0; slot < slots; ++slot)
+        {
+            QuestItem* quest = nullptr;
+            QuestItem* everyone = nullptr;
+            QuestItem* conditional = nullptr;
+            LootItem* item = loot.LootItemInSlot(slot, master, &quest, &everyone, &conditional);
+            if (!item || item->is_looted || (!quest && !everyone && !conditional))
+                continue;
+            if (item->is_blocked || item->rollWinnerGUID || item->follow_loot_rules || !item->AllowedForPlayer(master, loot.sourceWorldObjectGUID))
+                continue;
+            if (!item->freeforall && (!single || (conditional && !freeForAll)))
+                continue;
+            uint32 const itemId = item->itemid;
+            uint32 const count = item->count;
+            // Asked first, so full bags give the line of the report and no error for every item.
+            ItemPosCountVec dest;
+            if (master->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count) != EQUIP_ERR_OK)
+                continue;
+            InventoryResult result = EQUIP_ERR_OK;
+            if (!master->StoreLootItem(uint8(slot), &loot, result) || result != EQUIP_ERR_OK)
+                continue;
+            auto it = std::find_if(taken.begin(), taken.end(), [itemId](auto const& entry) { return entry.first == itemId; });
+            if (it == taken.end())
+                taken.push_back({ itemId, count });
+            else
+                it->second += count;
+        }
+        // The steps of closing the window of an emptied corpse (WorldSession::DoLootRelease), so it can be skinned. While somebody has it open, his closing it does this.
+        if (loot.isLooted() && !HasWindowOpen(master, creature))
+        {
+            creature->AllLootRemovedFromCorpse();
+            creature->RemoveDynamicFlag(UNIT_DYNFLAG_LOOTABLE);
+            loot.clear();
+        }
+        else
+            creature->ForceValuesUpdateAtIndex(UNIT_DYNAMIC_FLAGS);
+    }
+
+    std::string ItemText(uint32 itemId, uint32 count = 1)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+        std::string const name = proto ? ChatHelper::FormatItem(proto) : "item " + std::to_string(itemId);
+        return count > 1 ? name + " x" + std::to_string(count) : name;
+    }
+
+    void TellMaster(Player* master, std::string const& head, std::vector<std::string> const& parts)
+    {
+        for (std::string const& line : TofuBots::Channel::ListLines(head, parts))
+        {
+            TofuBots::Channel::MasterLine(master, line);
+            LOG_INFO("module", "TofuBotsAdjustments: loot nearby of {}: {}", master->GetName(), line);
+        }
+    }
+
+    void Collect(Player* master, bool single)
+    {
+        std::vector<std::pair<uint32, uint32>> taken;
+        for (Creature* creature : HeldCorpses(master))
+            TakeOwnCopies(master, creature, single, taken);
+        if (taken.empty())
+            return;
+        std::vector<std::string> parts;
+        for (auto const& [itemId, count] : taken)
+            parts.push_back(ItemText(itemId, count));
+        TellMaster(master, "Took yours:", parts);
+    }
+
+    // Why the player's own copy is still there.
+    std::string OwnText(Player* master, LootItem const& item)
+    {
+        ItemPosCountVec dest;
+        switch (master->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item.itemid, item.count))
+        {
+            case EQUIP_ERR_OK:
+                return "yours";
+            case EQUIP_ERR_CANT_CARRY_MORE_OF_THIS:
+                return "yours, you can carry no more";
+            default:
+                return "yours, bags full";
+        }
+    }
+
+    // Adds for whom the entries of one of the core's lists per player are left: by row, the names.
+    void NoteOwners(Player* master, QuestItemMap const& lists, std::vector<LootItem> const& rows, std::vector<std::vector<std::string>>& owners)
+    {
+        for (auto const& [guid, entries] : lists)
+        {
+            if (!entries)
+                continue;
+            for (QuestItem const& entry : *entries)
+            {
+                if (entry.is_looted || entry.index >= rows.size() || rows[entry.index].is_looted)
+                    continue;
+                LootItem const& row = rows[entry.index];
+                Player* owner = ObjectAccessor::FindPlayer(guid);
+                if (guid == master->GetGUID())
+                    owners[entry.index].insert(owners[entry.index].begin(), OwnText(master, row));
+                else
+                    owners[entry.index].push_back(owner ? owner->GetName() : "somebody offline");
+            }
+        }
+    }
+
+    std::string RowText(LootItem const& row, std::vector<std::string> const& owners, std::string const& turn)
+    {
+        std::string why;
+        if (row.rollWinnerGUID)
+        {
+            Player* winner = ObjectAccessor::FindPlayer(row.rollWinnerGUID);
+            why = "won by " + (winner ? winner->GetName() : std::string("somebody offline"));
+        }
+        else if (row.is_blocked)
+            why = "being rolled";
+        else if (!owners.empty())
+        {
+            for (size_t i = 0; i < std::min(owners.size(), MAX_NAMES); ++i)
+                why += (i ? ", " : "") + owners[i];
+            if (owners.size() > MAX_NAMES)
+                why += ", and " + std::to_string(owners.size() - MAX_NAMES) + " more";
+        }
+        else if (!turn.empty() && row.is_underthreshold)
+            why = turn;
+        else
+            why = "not taken";
+        return ItemText(row.itemid, row.count) + " (" + why + ")";
+    }
+
+    // What keeps the corpse from being skinned, and for whom.
+    std::vector<std::string> LeftIn(Player* master, Creature* creature)
+    {
+        Loot const& loot = creature->loot;
+        std::vector<std::vector<std::string>> owners(loot.items.size());
+        std::vector<std::vector<std::string>> questOwners(loot.quest_items.size());
+        NoteOwners(master, loot.GetPlayerQuestItems(), loot.quest_items, questOwners);
+        NoteOwners(master, loot.GetPlayerFFAItems(), loot.items, owners);
+        NoteOwners(master, loot.GetPlayerNonQuestNonFFAConditionalItems(), loot.items, owners);
+
+        std::string turn;
+        if (Group* group = master->GetGroup(); group && group->GetLootMethod() != FREE_FOR_ALL && loot.roundRobinPlayer)
+        {
+            Player* looter = ObjectAccessor::FindPlayer(loot.roundRobinPlayer);
+            turn = looter == master ? "your turn" : (looter ? looter->GetName() : std::string("somebody offline")) + "'s turn";
+        }
+
+        std::vector<std::string> left;
+        if (loot.gold)
+            left.push_back("money");
+        for (size_t i = 0; i < loot.items.size(); ++i)
+        {
+            LootItem const& row = loot.items[i];
+            // Rows with owners lie in it for those only.
+            bool const personal = row.freeforall || !row.conditions.empty();
+            if (!row.is_looted && (!personal || !owners[i].empty()))
+                left.push_back(RowText(row, owners[i], turn));
+        }
+        for (size_t i = 0; i < loot.quest_items.size(); ++i)
+            if (!loot.quest_items[i].is_looted && !questOwners[i].empty())
+                left.push_back(RowText(loot.quest_items[i], questOwners[i], ""));
+        if (left.empty())
+            left.push_back("something nobody here can take");
+        return left;
+    }
+
+    void TellWhatIsLeft(Player* master)
+    {
+        // Corpses that hold the same are one line.
+        std::vector<std::pair<std::pair<std::string, std::vector<std::string>>, uint32>> groups;
+        for (Creature* creature : HeldCorpses(master))
+        {
+            std::pair<std::string, std::vector<std::string>> const key{ creature->GetName(), LeftIn(master, creature) };
+            auto it = std::find_if(groups.begin(), groups.end(), [&key](auto const& entry) { return entry.first == key; });
+            if (it == groups.end())
+                groups.push_back({ key, 1 });
+            else
+                ++it->second;
+        }
+        for (auto const& [key, count] : groups)
+            TellMaster(master, count > 1 ? key.first + " x" + std::to_string(count) + " still hold:" : key.first + " still holds:", key.second);
+    }
+
+    // The world thread's part of an order: the player's own copies at once, and what is left when every bot that heard it is done.
+    void CarryOutPresses()
+    {
+        struct Step
+        {
+            ObjectGuid master;
+            bool over = false;
+        };
+        std::vector<Step> steps;
+        uint32 const now = getMSTime();
+        {
+            std::lock_guard<std::mutex> guard(lootLock);
+            for (auto it = presses.begin(); it != presses.end();)
+            {
+                Press& press = it->second;
+                uint32 const age = getMSTimeDiff(press.startMs, now);
+                bool const busy = std::any_of(press.bots.begin(), press.bots.end(), [](ObjectGuid bot)
+                {
+                    auto job = jobs.find(bot);
+                    return job != jobs.end() && !job->second.silent;
+                });
+                bool const over = age >= PRESS_MS && (!busy || age > JOB_MS + PRESS_MS);
+                if (!press.collected || over)
+                    steps.push_back({ it->first, over });
+                press.collected = true;
+                it = over ? presses.erase(it) : std::next(it);
+            }
+        }
+        for (Step const& step : steps)
+        {
+            Player* master = ObjectAccessor::FindPlayer(step.master);
+            if (!master || !TofuBots::IsClientPlayer(master) || !master->IsAlive() || master->IsInFlight() || master->IsBeingTeleported())
+                continue;
+            Collect(master, step.over);
+            if (step.over)
+                TellWhatIsLeft(master);
+        }
+    }
+
     class TofuLootOrderAction : public Action
     {
     public:
@@ -386,6 +676,7 @@ namespace
                 return true;
             }
             TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Loot);
+            NotePress(botAI->GetMaster()->GetGUID(), bot->GetGUID());
             bool waits = false;
             if (!Next(bot, botAI, Job(), waits) && !waits)
             {
@@ -745,6 +1036,7 @@ public:
         }
         AppendStrategy(sPlayerbotAIConfig.CombatStrategies);
         AppendStrategy(sPlayerbotAIConfig.NonCombatStrategies);
+        CarryOutPresses();
     }
 
 private:
@@ -765,6 +1057,7 @@ public:
         visited.erase(player->GetGUID());
         looks.erase(player->GetGUID());
         calledOff.erase(player->GetGUID());
+        presses.erase(player->GetGUID());
     }
 };
 
