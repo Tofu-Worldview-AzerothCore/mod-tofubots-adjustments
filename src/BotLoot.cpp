@@ -18,11 +18,16 @@
 
 #include "BotLoot.h"
 
+#include "Bag.h"
 #include "Battleground.h"
 #include "BattlegroundWS.h"
+#include "CellImpl.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "GameObject.h"
+#include "GameTime.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Log.h"
 #include "LootMgr.h"
@@ -84,6 +89,7 @@ namespace
     std::string const JOB = "tofu loot job"; // trigger and action
 
     constexpr float RANGE = 40.0f;             // yards from the bot, as Gather
+    constexpr uint32 RESPAWN_S = 5;            // an order waits for a quest object that is back within these seconds
     constexpr float MASTER_RANGE = 30.0f;      // by itself, on Follow: a bot farther from its master catches up first
     constexpr float MASTER_MARGIN = 5.0f;      // and what it goes for lies this much closer to him, so it does not turn back halfway
     constexpr float LOST_RANGE = 50.0f;        // a target this far away is given up: a summon took the bot away from it
@@ -115,6 +121,7 @@ namespace
         ObjectGuid target;
         uint32 targetMs = 0;
         uint32 openMs = 0; // the target was opened
+        uint32 held = 0;   // what the bot carried then
         bool click = false; // by a click that gives no loot
         uint32 done = 0;
         std::vector<ObjectGuid> tried;
@@ -306,6 +313,21 @@ namespace
         return std::nullopt;
     }
 
+    // Everything in the backpack and bags, stacks counted. A rise shows that loot came in, also when the chest is already back.
+    uint32 Carried(Player* bot)
+    {
+        uint32 count = 0;
+        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                count += item->GetCount();
+        for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
+            if (Bag* bag = bot->GetBagByPos(slot))
+                for (uint32 inside = 0; inside < bag->GetBagSize(); ++inside)
+                    if (Item* item = bag->GetItemByPos(inside))
+                        count += item->GetCount();
+        return count;
+    }
+
     // Something lies in this corpse that only this bot can take: its copy of a quest item, an item for everyone, or a conditional item. No other bot can take it, so no claim keeps the bot away.
     bool HoldsItsOwn(Player* bot, WorldObject* object)
     {
@@ -320,6 +342,39 @@ namespace
             return true;
         Creature* creature = object->ToCreature();
         return creature && creature->getDeathState() == DeathState::Corpse && creature->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) && !creature->loot.isLooted() && bot->GetGroup() && creature->GetLootRecipientGroup() == bot->GetGroup();
+    }
+
+    // A quest chest that "nearest game objects" leaves out: gone and back within seconds, or back and not yet listed.
+    struct ComingBackCheck
+    {
+        Player* bot;
+        PlayerbotAI* botAI;
+        GuidVector const& listed;
+        std::vector<ObjectGuid> const& tried;
+        time_t until;
+
+        bool operator()(GameObject* go) const
+        {
+            if (go->GetGoType() != GAMEOBJECT_TYPE_CHEST || !bot->IsWithinDistInMap(go, RANGE) || !go->ActivateToQuest(bot))
+                return false;
+            // What the order would not open once it is back.
+            if (std::find(tried.begin(), tried.end(), go->GetGUID()) != tried.end() || go->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE) || go->IsHostileTo(bot) || sPlayerbotAIConfig.DisallowedGameObjects.contains(go->GetEntry()) || TofuBots::Loot::IsGatheringNode(go))
+                return false;
+            if (go->isSpawned() ? std::find(listed.begin(), listed.end(), go->GetGUID()) != listed.end() : !go->isSpawnedByDefault() || go->GetRespawnTime() > until)
+                return false;
+            return bot->GetExactDist(go) <= INTERACTION_DISTANCE || TofuBots::Stances::MayWalkTo(bot, botAI, go, INTERACTION_DISTANCE);
+        }
+    };
+
+    // Quest objects respawn within seconds here, so an order does not end while one it needs is gone.
+    bool ComingBack(Player* bot, PlayerbotAI* botAI, std::vector<ObjectGuid> const& tried)
+    {
+        GuidVector const listed = botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest game objects")->Get();
+        ComingBackCheck check{ bot, botAI, listed, tried, static_cast<time_t>(GameTime::GetGameTime().count()) + RESPAWN_S };
+        std::list<GameObject*> found;
+        Acore::GameObjectListSearcher<ComingBackCheck> searcher(bot, found, check);
+        Cell::VisitObjects(bot, searcher, RANGE);
+        return !found.empty();
     }
 
     // The nearest thing to loot that no other bot is on its way to, or that holds something of its own. waits is set when it is worth waiting for a target of another bot.
@@ -678,7 +733,7 @@ namespace
             TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Loot);
             NotePress(botAI->GetMaster()->GetGUID(), bot->GetGUID());
             bool waits = false;
-            if (!Next(bot, botAI, Job(), waits) && !waits)
+            if (!Next(bot, botAI, Job(), waits) && !waits && !ComingBack(bot, botAI, {}))
             {
                 Drop(bot->GetGUID());
                 TofuBotReport::Say(bot, "Nothing to loot nearby");
@@ -725,7 +780,7 @@ namespace
                     return true;
                 // Done when nothing is left in it for this bot.
                 WorldObject* opened = botAI->GetWorldObject(job.target);
-                bool const took = !busy && (job.click || !opened || !KindOf(bot, opened, job.silent));
+                bool const took = !busy && (job.click || !opened || !KindOf(bot, opened, job.silent) || (job.target.IsGameObject() && Carried(bot) > job.held));
                 if (took)
                     ++job.done;
                 Finish(job, stack, !took);
@@ -743,7 +798,7 @@ namespace
                     Finish(job, stack);
                 bool waits = false;
                 object = Next(bot, botAI, job, waits);
-                if (!object && waits)
+                if (!object && (waits || (!job.silent && !job.flag && ComingBack(bot, botAI, job.tried))))
                 {
                     Put(bot->GetGUID(), job);
                     return true;
@@ -784,6 +839,7 @@ namespace
             if (bot->IsMounted())
                 bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
+            job.held = Carried(bot);
             if (*kind == Kind::Flag)
                 return ClickFlag(job, object->ToGameObject(), stack);
             if (*kind == Kind::Click)
