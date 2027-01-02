@@ -183,14 +183,6 @@ namespace
         // Answers to a whisper command stay whispers (TofuBot reads them); with the channel off, as stock.
         if (answeringWhisper && (!settings.enable || settings.whisperReplies))
             return false;
-        // TofuBot reads the stock reward choice ("Select Reward") from whispers: never held or folded.
-        if (text.find("Select Reward") != std::string::npos)
-        {
-            if (!settings.enable || !ReadyFor(master))
-                return false;
-            SendChannel(master, bot->GetGUID(), bot->GetName(), text);
-            return true;
-        }
         if (TofuBotReport::Covers(master->GetGUID(), text))
         {
             LOG_INFO("module", "TofuBotsAdjustments: report: {} to {} (in the summary): {}", bot->GetName(), master->GetName(), text);
