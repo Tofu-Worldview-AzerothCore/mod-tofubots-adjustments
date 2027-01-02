@@ -166,6 +166,7 @@ namespace
     {
         uint32 entry = 0;
         uint32 faction = 0;
+        uint32 phaseMask = 0;
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
@@ -228,19 +229,19 @@ namespace
             auto const& [taught, sold] = known->second;
             if (!taught.empty())
             {
-                trainersByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.posX, data.posY, data.posZ, taught });
+                trainersByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.phaseMask, data.posX, data.posY, data.posZ, taught });
                 ++trainers;
             }
             if (!sold.empty())
             {
-                vendorsByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.posX, data.posY, data.posZ, sold });
+                vendorsByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.phaseMask, data.posX, data.posY, data.posZ, sold });
                 ++vendors;
             }
         }
         LOG_INFO("module", "TofuBotsAdjustments: ride shop found {} riding trainer spawn(s) and {} mount vendor spawn(s).", trainers, vendors);
     }
 
-    // The spawns on the bot's map within range that are not hostile to it.
+    // The spawns on the bot's map within range that are in its phase and not hostile to it.
     std::vector<NpcSpawn const*> InRange(Player* bot, SpawnMap const& spawns)
     {
         std::vector<NpcSpawn const*> found;
@@ -251,7 +252,7 @@ namespace
         FactionTemplateEntry const* botFaction = bot->GetFactionTemplateEntry();
         for (NpcSpawn const& spawn : itr->second)
         {
-            if (bot->GetExactDist(spawn.x, spawn.y, spawn.z) > settings.searchRange)
+            if (!(spawn.phaseMask & bot->GetPhaseMask()) || bot->GetExactDist(spawn.x, spawn.y, spawn.z) > settings.searchRange)
                 continue;
             FactionTemplateEntry const* npcFaction = sFactionTemplateStore.LookupEntry(spawn.faction);
             if (npcFaction && botFaction && !npcFaction->IsHostileTo(*botFaction))

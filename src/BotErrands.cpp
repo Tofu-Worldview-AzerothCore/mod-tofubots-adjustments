@@ -90,6 +90,7 @@ namespace
         uint32 entry = 0;
         uint32 faction = 0;
         bool repairs = false;
+        uint32 phaseMask = 0; // eras: a bot is not offered a spawn it cannot see
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
@@ -116,7 +117,7 @@ namespace
             CreatureTemplate const* creature = OutsideInstances(data.mapid) ? sObjectMgr->GetCreatureTemplate(data.id) : nullptr;
             if (!creature || !(creature->npcflag & UNIT_NPC_FLAG_VENDOR))
                 continue;
-            vendorsByMap[data.mapid].push_back({ static_cast<uint32>(spawnId), data.id, creature->faction, (creature->npcflag & UNIT_NPC_FLAG_REPAIR) != 0, data.posX, data.posY, data.posZ });
+            vendorsByMap[data.mapid].push_back({ static_cast<uint32>(spawnId), data.id, creature->faction, (creature->npcflag & UNIT_NPC_FLAG_REPAIR) != 0, data.phaseMask, data.posX, data.posY, data.posZ });
             ++vendors;
         }
         for (auto const& [spawnId, data] : sObjectMgr->GetAllGOData())
@@ -124,13 +125,13 @@ namespace
             GameObjectTemplate const* object = OutsideInstances(data.mapid) ? sObjectMgr->GetGameObjectTemplate(data.id) : nullptr;
             if (!object || object->type != GAMEOBJECT_TYPE_GUILD_BANK)
                 continue;
-            vaultsByMap[data.mapid].push_back({ static_cast<uint32>(spawnId), data.id, 0, false, data.posX, data.posY, data.posZ });
+            vaultsByMap[data.mapid].push_back({ static_cast<uint32>(spawnId), data.id, 0, false, data.phaseMask, data.posX, data.posY, data.posZ });
             ++vaults;
         }
         LOG_INFO("module", "TofuBotsAdjustments: errands found {} vendor spawn(s) and {} guild vault spawn(s).", vendors, vaults);
     }
 
-    // In range, nearest first; vendors hostile to the bot left out.
+    // In range, nearest first; spawns of another phase and vendors hostile to the bot left out.
     std::vector<Spawn const*> InRange(Player* bot, SpawnMap const& spawns)
     {
         std::call_once(spawnCacheOnce, BuildSpawnCache);
@@ -141,7 +142,7 @@ namespace
         FactionTemplateEntry const* own = bot->GetFactionTemplateEntry();
         for (Spawn const& spawn : itr->second)
         {
-            if (bot->GetExactDist(spawn.x, spawn.y, spawn.z) > searchRange)
+            if (!(spawn.phaseMask & bot->GetPhaseMask()) || bot->GetExactDist(spawn.x, spawn.y, spawn.z) > searchRange)
                 continue;
             if (spawn.faction)
                 if (FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(spawn.faction); !faction || !own || faction->IsHostileTo(*own))

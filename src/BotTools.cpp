@@ -158,6 +158,7 @@ namespace
     {
         uint32 entry;
         uint32 faction;
+        uint32 phaseMask;
         float x;
         float y;
         float z;
@@ -167,6 +168,7 @@ namespace
     struct VaultSpawn
     {
         uint32 entry;
+        uint32 phaseMask;
         float x;
         float y;
         float z;
@@ -206,7 +208,7 @@ namespace
             }
             if (known->second.empty())
                 continue;
-            vendorsByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.posX, data.posY, data.posZ, known->second });
+            vendorsByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.phaseMask, data.posX, data.posY, data.posZ, known->second });
             ++count;
         }
         uint32 vaults = 0;
@@ -216,7 +218,7 @@ namespace
             GameObjectTemplate const* goTemplate = sObjectMgr->GetGameObjectTemplate(data.id);
             if (!mapEntry || mapEntry->Instanceable() || !goTemplate || goTemplate->type != GAMEOBJECT_TYPE_GUILD_BANK)
                 continue;
-            vaultsByMap[data.mapid].push_back({ data.id, data.posX, data.posY, data.posZ });
+            vaultsByMap[data.mapid].push_back({ data.id, data.phaseMask, data.posX, data.posY, data.posZ });
             ++vaults;
         }
         LOG_INFO("module", "TofuBotsAdjustments: tools found {} tool vendor spawn(s) on {} map(s) and {} guild vault spawn(s).", count, vendorsByMap.size(), vaults);
@@ -240,7 +242,7 @@ namespace
         for (VaultSpawn const& vault : itr->second)
         {
             float const dist = bot->GetExactDist(vault.x, vault.y, vault.z);
-            if (dist <= bestDist)
+            if ((vault.phaseMask & bot->GetPhaseMask()) && dist <= bestDist)
             {
                 best = vault;
                 bestDist = dist;
@@ -579,7 +581,7 @@ namespace
                 for (VendorSpawn const& vendor : *vendors)
                 {
                     float const fromBotSq = bot->GetExactDistSq(vendor.x, vendor.y, vendor.z);
-                    if (fromBotSq > maxDistSq || HostileTo(bot, vendor.faction))
+                    if (!(vendor.phaseMask & bot->GetPhaseMask()) || fromBotSq > maxDistSq || HostileTo(bot, vendor.faction))
                         continue;
                     bool sellsAny = std::any_of(vendor.tools.begin(), vendor.tools.end(), [&](uint32 item) { return std::find(left.begin(), left.end(), item) != left.end(); });
                     if (!sellsAny)

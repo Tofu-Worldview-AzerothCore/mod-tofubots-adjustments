@@ -623,12 +623,14 @@ namespace
     {
         uint32 entry = 0;
         uint32 faction = 0;
+        uint32 phaseMask = 0;
         float x = 0.0f, y = 0.0f, z = 0.0f;
     };
 
     struct VaultSpawn
     {
         uint32 entry = 0;
+        uint32 phaseMask = 0;
         float x = 0.0f, y = 0.0f, z = 0.0f;
     };
 
@@ -636,6 +638,7 @@ namespace
     {
         uint32 entry = 0;
         uint32 faction = 0;
+        uint32 phaseMask = 0;
         float x = 0.0f, y = 0.0f, z = 0.0f;
     };
 
@@ -671,7 +674,7 @@ namespace
                 continue;
             if (creatureTemplate->npcflag & UNIT_NPC_FLAG_VENDOR)
             {
-                vendorsByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.posX, data.posY, data.posZ });
+                vendorsByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.phaseMask, data.posX, data.posY, data.posZ });
                 ++vendors;
             }
             if (!(creatureTemplate->npcflag & UNIT_NPC_FLAG_TRAINER))
@@ -681,7 +684,7 @@ namespace
                 known = fishingEntry.emplace(data.id, TeachesFishing(data.id)).first;
             if (!known->second)
                 continue;
-            trainersByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.posX, data.posY, data.posZ });
+            trainersByMap[data.mapid].push_back({ data.id, creatureTemplate->faction, data.phaseMask, data.posX, data.posY, data.posZ });
             ++trainers;
         }
         uint32 vaults = 0;
@@ -693,7 +696,7 @@ namespace
             GameObjectTemplate const* goTemplate = sObjectMgr->GetGameObjectTemplate(data.id);
             if (!goTemplate || goTemplate->type != GAMEOBJECT_TYPE_GUILD_BANK)
                 continue;
-            vaultsByMap[data.mapid].push_back({ data.id, data.posX, data.posY, data.posZ });
+            vaultsByMap[data.mapid].push_back({ data.id, data.phaseMask, data.posX, data.posY, data.posZ });
             ++vaults;
         }
         LOG_INFO("module", "TofuBotsAdjustments: fish train found {} fishing trainer spawn(s), {} guild vault spawn(s), and {} vendor spawn(s).", trainers, vaults, vendors);
@@ -725,7 +728,7 @@ namespace
         for (TrainerSpawn const& spawn : itr->second)
         {
             float const dist = bot->GetExactDist(spawn.x, spawn.y, spawn.z);
-            if (dist <= range && !HostileFaction(bot, spawn.faction))
+            if (dist <= range && (spawn.phaseMask & bot->GetPhaseMask()) && !HostileFaction(bot, spawn.faction))
                 byDistance.emplace_back(dist, &spawn);
         }
         std::sort(byDistance.begin(), byDistance.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
@@ -761,7 +764,7 @@ namespace
         for (VaultSpawn const& spawn : itr->second)
         {
             float const dist = bot->GetExactDist(spawn.x, spawn.y, spawn.z);
-            if (dist <= bestDist)
+            if ((spawn.phaseMask & bot->GetPhaseMask()) && dist <= bestDist)
             {
                 bestDist = dist;
                 best = spawn;
@@ -783,7 +786,7 @@ namespace
         for (VendorSpawn const& spawn : itr->second)
         {
             float const dist = bot->GetExactDist(spawn.x, spawn.y, spawn.z);
-            if (dist <= bestDist && !HostileFaction(bot, spawn.faction))
+            if (dist <= bestDist && (spawn.phaseMask & bot->GetPhaseMask()) && !HostileFaction(bot, spawn.faction))
             {
                 bestDist = dist;
                 best = spawn;
@@ -816,7 +819,7 @@ namespace
         bool found = false;
         for (TrainerSpawn const& spawn : itr->second)
         {
-            if (bot->GetExactDist(spawn.x, spawn.y, spawn.z) > range || HostileFaction(bot, spawn.faction))
+            if (!(spawn.phaseMask & bot->GetPhaseMask()) || bot->GetExactDist(spawn.x, spawn.y, spawn.z) > range || HostileFaction(bot, spawn.faction))
                 continue;
             Trainer::Trainer* trainer = sObjectMgr->GetTrainer(spawn.entry);
             if (!trainer)
@@ -840,7 +843,7 @@ namespace
         if (itr == trainersByMap.end())
             return false;
         for (TrainerSpawn const& spawn : itr->second)
-            if (bot->GetExactDist(spawn.x, spawn.y, spawn.z) <= range && !HostileFaction(bot, spawn.faction))
+            if ((spawn.phaseMask & bot->GetPhaseMask()) && bot->GetExactDist(spawn.x, spawn.y, spawn.z) <= range && !HostileFaction(bot, spawn.faction))
                 return true;
         return false;
     }
