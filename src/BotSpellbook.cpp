@@ -47,6 +47,7 @@
 #include "BotAutoBehaviors.h"
 #include "BotController.h"
 #include "BotOrderedCast.h"
+#include "BotTools.h"
 #include "BotRiding.h"
 #include "TofuAutonomousAlt.h"
 #include "TofuBotReport.h"
@@ -385,6 +386,8 @@ namespace
                 return false;
             pending.orderMs = pending.sinceMs = getMSTime();
             TofuBots::OrderedCast::CallOff(bot, pending.orderMs); // an older order
+            if (sSpellMgr->GetSpellInfo(pending.spell) && bot->HasActiveSpell(pending.spell))
+                TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Count); // a one-action order ends a task
             Try(bot, botAI, pending);
             return true;
         }

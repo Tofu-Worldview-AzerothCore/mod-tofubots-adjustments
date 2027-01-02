@@ -78,6 +78,7 @@
 #include "BotRiding.h"
 #include "BotOrders.h"
 #include "BotStances.h"
+#include "BotTools.h"
 #include "BotVehicleAim.h"
 #include "TofuBotReport.h"
 #include "TofuBotsCommon.h"
@@ -1801,6 +1802,7 @@ namespace
                 job.dest = master->GetPosition();
 
             TofuBots::OrderedCast::CallOff(bot, job.startMs); // an older order
+            TofuBots::Tools::StopOthers(bot, botAI, TofuBots::Tools::Job::Count); // a one-action order ends a task
             // Assist: take the target, without attacking it.
             if (unitTarget)
                 bot->SetSelection(unitTarget->GetGUID());
