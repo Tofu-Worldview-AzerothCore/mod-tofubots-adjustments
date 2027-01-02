@@ -230,9 +230,12 @@ namespace
             HarvestJob job;
             if (!GetJob(bot->GetGUID(), job))
                 return false;
-            if (!IsHarvestBot(bot, botAI) || !bot->IsAlive() || getMSTimeDiff(job.startMs, getMSTime()) > job.timeoutMs)
+            bool const able = IsHarvestBot(bot, botAI) && bot->IsAlive();
+            if (!able || getMSTimeDiff(job.startMs, getMSTime()) > job.timeoutMs)
             {
                 DropJob(bot->GetGUID());
+                if (able) // its death and the like have their own reports
+                    TofuBotReport::Say(bot, "Stopped gathering", "out of time");
                 return false;
             }
 
