@@ -25,6 +25,8 @@
 #include "NamedObjectContext.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotOperation.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "Strategy.h"
 #include "Trigger.h"
@@ -46,6 +48,7 @@
 #include "TofuBotsCommon.h"
 
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -89,34 +92,33 @@ namespace
         return true;
     }
 
-    class TofuRoleAction : public Action
+    // " (2 off-tanks)"; nothing for none.
+    std::string Off(std::size_t n, char const* before, char const* one, char const* after)
+    {
+        return n ? before + std::to_string(n) + " " + one + (n == 1 ? "" : "s") + after : "";
+    }
+
+    void Tell(PlayerbotAI* botAI, std::string const& label, std::vector<std::pair<std::string, std::string>> const& names, std::string const& more = "")
+    {
+        if (names.empty())
+            return;
+        for (std::string const& line : TofuBotReport::ResultLines(label + " (" + std::to_string(names.size()) + more + ")", names))
+            botAI->TellMaster(line);
+    }
+
+    // "role all": counts the group by role and has the bot tell its master. World thread.
+    class RoleCountOperation : public PlayerbotOperation
     {
     public:
-        TofuRoleAction(PlayerbotAI* botAI) : Action(botAI, ACT_ROLE) {}
+        explicit RoleCountOperation(ObjectGuid guid) : guid(guid) {}
 
-        bool Execute(Event event) override
+        bool Execute() override
         {
-            Player* master = botAI->GetMaster();
-            if (!IsRolesBot(bot, botAI) || event.getOwner() != master)
+            Player* bot = ObjectAccessor::FindConnectedPlayer(guid);
+            PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+            Group* group = IsRolesBot(bot, botAI) ? bot->GetGroup() : nullptr;
+            if (!group || !Speaks(bot, botAI->GetMaster(), group))
                 return false;
-            Group* group = bot->GetGroup();
-            std::string const param = event.getParam();
-            if (std::optional<Role> const role = TofuBots::Roles::Named(param))
-            {
-                if (!TofuBots::Roles::Offers(bot, *role))
-                {
-                    TofuBotReport::Say(bot, std::string("Cannot play the role ") + TofuBots::Roles::Name(*role));
-                    return true;
-                }
-                TofuBots::Roles::Set(bot, *role); // BotJobs.cpp applies it within 2 s, outside the engine's own run
-            }
-            if (param != PARAM_ALL || !group)
-            {
-                TofuBotReport::Say(bot, TofuBots::Roles::Name(TofuBots::Roles::Of(bot)));
-                return true;
-            }
-            if (!Speaks(bot, master, group))
-                return true;
             using Names = std::vector<std::pair<std::string, std::string>>;
             std::map<Role, Names> names;
             std::size_t offTanks = 0;
@@ -150,27 +152,50 @@ namespace
                 return std::to_string(n) + " " + (n == 1 ? one : many);
             };
             botAI->TellMaster("Group roles: " + count(Role::Tank, "tank", "tanks") + ", " + count(Role::Healer, "healer", "healers") + ", " + count(Role::Melee, "melee DPS", "melee DPS") + Off(offTanks, " (", "off-tank", ")") + ", and " + count(Role::Ranged, "ranged DPS", "ranged DPS") + Off(offHealers, " (", "off-healer", ")") + ".");
-            Tell("Tanks", names[Role::Tank]);
-            Tell("Healers", names[Role::Healer]);
-            Tell("Melee DPS", names[Role::Melee], Off(offTanks, ", ", "off-tank", ""));
-            Tell("Ranged DPS", names[Role::Ranged], Off(offHealers, ", ", "off-healer", ""));
-            Tell("Offline", offline);
+            Tell(botAI, "Tanks", names[Role::Tank]);
+            Tell(botAI, "Healers", names[Role::Healer]);
+            Tell(botAI, "Melee DPS", names[Role::Melee], Off(offTanks, ", ", "off-tank", ""));
+            Tell(botAI, "Ranged DPS", names[Role::Ranged], Off(offHealers, ", ", "off-healer", ""));
+            Tell(botAI, "Offline", offline);
             return true;
         }
 
-    private:
-        // " (2 off-tanks)"; nothing for none.
-        static std::string Off(std::size_t n, char const* before, char const* one, char const* after)
-        {
-            return n ? before + std::to_string(n) + " " + one + (n == 1 ? "" : "s") + after : "";
-        }
+        ObjectGuid GetBotGuid() const override { return guid; }
+        std::string GetName() const override { return "TofuRoleCount"; }
 
-        void Tell(std::string const& label, std::vector<std::pair<std::string, std::string>> const& names, std::string const& more = "")
+    private:
+        ObjectGuid guid;
+    };
+
+    class TofuRoleAction : public Action
+    {
+    public:
+        TofuRoleAction(PlayerbotAI* botAI) : Action(botAI, ACT_ROLE) {}
+
+        bool Execute(Event event) override
         {
-            if (names.empty())
-                return;
-            for (std::string const& line : TofuBotReport::ResultLines(label + " (" + std::to_string(names.size()) + more + ")", names))
-                botAI->TellMaster(line);
+            Player* master = botAI->GetMaster();
+            if (!IsRolesBot(bot, botAI) || event.getOwner() != master)
+                return false;
+            Group* group = bot->GetGroup();
+            std::string const param = event.getParam();
+            if (std::optional<Role> const role = TofuBots::Roles::Named(param))
+            {
+                if (!TofuBots::Roles::Offers(bot, *role))
+                {
+                    TofuBotReport::Say(bot, std::string("Cannot play the role ") + TofuBots::Roles::Name(*role));
+                    return true;
+                }
+                TofuBots::Roles::Set(bot, *role); // BotJobs.cpp applies it within 2 s, outside the engine's own run
+            }
+            if (param != PARAM_ALL || !group)
+            {
+                TofuBotReport::Say(bot, TofuBots::Roles::Name(TofuBots::Roles::Of(bot)));
+                return true;
+            }
+            // Reading other players is only safe on the world thread, between map updates: they may be on maps that update on other threads.
+            PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<RoleCountOperation>(bot->GetGUID()));
+            return true;
         }
     };
 
