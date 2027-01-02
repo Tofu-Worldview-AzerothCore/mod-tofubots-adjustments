@@ -387,3 +387,4 @@ void AddSC_tofubots_auto_behaviors()
     new TofuBotAutoBehaviors_CommandScript();
     new TofuBotAutoBehaviors_WorldScript();
 }
+// push check test
