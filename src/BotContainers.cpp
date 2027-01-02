@@ -5,6 +5,7 @@
 #include "BotContainers.h"
 
 #include "DatabaseEnv.h"
+#include "DBCStores.h"
 #include "Item.h"
 #include "LootItemStorage.h"
 #include "LootMgr.h"
@@ -115,14 +116,52 @@ namespace TofuBots::Containers
         bot->GetSession()->DoLootRelease(lootGuid);
     }
 
+    bool GlyphSlot(Player* bot, Item* item, uint32& slot, std::string& why)
+    {
+        slot = 0;
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(UseSpell(item));
+        if (!info)
+            return true;
+        for (SpellEffectInfo const& effect : info->GetEffects())
+        {
+            if (!effect.IsEffect(SPELL_EFFECT_APPLY_GLYPH))
+                continue;
+            GlyphPropertiesEntry const* glyph = sGlyphPropertiesStore.LookupEntry(effect.MiscValue);
+            if (!glyph)
+                return true;
+            if (bot->HasAura(glyph->SpellId))
+            {
+                why = "It already has that glyph.";
+                return false;
+            }
+            // PLAYER_GLYPHS_ENABLED has one bit per slot the bot's level unlocks; the slot's kind must match the glyph's (major or minor). A filled slot is left alone: the core would destroy its glyph.
+            for (uint8 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
+            {
+                if (!(bot->GetUInt32Value(PLAYER_GLYPHS_ENABLED) & (1 << i)) || bot->GetGlyph(i))
+                    continue;
+                GlyphSlotEntry const* entry = sGlyphSlotStore.LookupEntry(bot->GetGlyphSlot(i));
+                if (entry && entry->TypeFlags == glyph->TypeFlags)
+                {
+                    slot = i;
+                    return true;
+                }
+            }
+            why = "It has no free slot for that glyph.";
+            return false;
+        }
+        return true;
+    }
+
     bool Use(Player* bot, Item* item, Item* target)
     {
         uint32 const spellId = UseSpell(item);
-        if (!spellId)
+        uint32 glyphSlot = 0;
+        std::string why;
+        if (!spellId || !GlyphSlot(bot, item, glyphSlot, why))
             return false;
         // As the client sends it: bag, slot, cast count, spell, item, glyph slot, cast flags, then the targets (none: the bot itself).
         WorldPacket packet(CMSG_USE_ITEM, 1 + 1 + 1 + 4 + 8 + 4 + 1 + 4 + 9);
-        packet << item->GetBagSlot() << item->GetSlot() << uint8(1) << spellId << item->GetGUID() << uint32(0) << uint8(0) << uint32(target ? TARGET_FLAG_ITEM : TARGET_FLAG_NONE);
+        packet << item->GetBagSlot() << item->GetSlot() << uint8(1) << spellId << item->GetGUID() << glyphSlot << uint8(0) << uint32(target ? TARGET_FLAG_ITEM : TARGET_FLAG_NONE);
         if (target)
             packet << target->GetPackGUID();
         bot->GetSession()->HandleUseItemOpcode(packet);

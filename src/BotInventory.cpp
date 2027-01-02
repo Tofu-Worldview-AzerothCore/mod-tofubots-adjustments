@@ -774,6 +774,10 @@ namespace
         InventoryResult const result = bot->CanUseItem(item);
         if (result != EQUIP_ERR_OK)
             return ErrorText(result, item);
+        uint32 glyphSlot = 0;
+        std::string why;
+        if (!TofuBots::Containers::GlyphSlot(bot, item, glyphSlot, why))
+            return why;
         if (bot->IsNonMeleeSpellCast(false))
             return "It is casting, try again.";
         if (bot->isMoving())

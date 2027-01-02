@@ -7,6 +7,8 @@
 
 #include "Define.h"
 
+#include <string>
+
 class Item;
 class Player;
 
@@ -27,7 +29,10 @@ namespace TofuBots::Containers
     // The spell a right click on it casts, or 0.
     uint32 UseSpell(Item* item);
 
-    // Uses it on the bot itself, or on another item of the bot's, through the client's handler. False when it has no spell to use.
+    // The glyph slot that using the item writes to: for a glyph, the first unlocked, empty slot of its kind; 0 for any other item. False for a glyph with nowhere to go; why says so.
+    bool GlyphSlot(Player* bot, Item* item, uint32& slot, std::string& why);
+
+    // Uses it on the bot itself, or on another item of the bot's, through the client's handler. False when it has no spell to use, or it is a glyph with nowhere to go.
     bool Use(Player* bot, Item* item, Item* target = nullptr);
 }
 
