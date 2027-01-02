@@ -1469,6 +1469,14 @@ namespace
         bool IsActive() override { return bot && HasGiverJob(bot->GetGUID()) && !bot->IsInCombat(); }
     };
 
+    // Stay or Guard, read from the non-combat engine as BotStances.cpp does: the bot's vehicle does not follow.
+    bool HoldsSpot(PlayerbotAI* botAI)
+    {
+        if (botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            return true;
+        return botAI->HasStrategy("hold ground", BOT_STATE_NON_COMBAT) && !botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT);
+    }
+
     class TofuVehicleFollowTrigger : public Trigger
     {
     public:
@@ -1482,7 +1490,13 @@ namespace
             if (!master->IsInWorld() || master->GetMapId() != bot->GetMapId())
                 return false;
             // The master rides in the bot's own vehicle: the bot drives where it likes.
-            return master->GetVehicleBase() != bot->GetVehicleBase();
+            if (master->GetVehicleBase() == bot->GetVehicleBase())
+                return false;
+            if (!HoldsSpot(botAI))
+                return true;
+            // On Stay or Guard: only to stop a follow that still runs.
+            std::lock_guard<std::mutex> guard(stateLock);
+            return vehicleLeaders.count(bot->GetGUID()) != 0;
         }
     };
 
@@ -2342,6 +2356,20 @@ namespace
             // A charge or another forced move is running: a new follow would cut it short. The follow under it goes on when it ends.
             if (vehicle->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE)
                 return true;
+            // Stay or Guard came while the vehicle was following: the core follow goes on by itself until it is cleared.
+            if (HoldsSpot(botAI))
+            {
+                if (vehicle->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+                {
+                    vehicle->GetMotionMaster()->Clear();
+                    vehicle->GetMotionMaster()->MoveIdle();
+                    vehicle->StopMoving();
+                    TofuBots::Stances::SpotMoved(bot);
+                }
+                std::lock_guard<std::mutex> guard(stateLock);
+                vehicleLeaders.erase(bot->GetGUID());
+                return true;
+            }
             Unit* leader = master->GetVehicleBase();
             if (!leader)
                 leader = master;
