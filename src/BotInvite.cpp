@@ -178,6 +178,7 @@ namespace
         uint32 onlineMs = 0;    // when it was first seen online as his bot
         bool reinvited = false;
         bool cancelled = false; // removed while it was still logging in
+        bool login = false;     // this invite started the character's login
         RoleSpec const* spec = nullptr; // set for a class bot
     };
 
@@ -823,6 +824,7 @@ namespace
         pending.master = key;
         pending.name = name;
         pending.startMs = getMSTime();
+        pending.login = !bot;
         pendings[guid] = pending;
     }
 
@@ -954,6 +956,7 @@ namespace
         pending.name = name;
         pending.startMs = getMSTime();
         pending.spec = spec;
+        pending.login = true;
         pendings[guid] = pending;
     }
 
@@ -1001,10 +1004,16 @@ namespace
     bool Settle(ObjectGuid guid, Pending& pending)
     {
         Player* master = ObjectAccessor::FindConnectedPlayer(pending.master);
-        if (!master)
-            return true;
         uint32 const waited = getMSTimeDiff(pending.startMs, getMSTime());
         Player* bot = ObjectAccessor::FindPlayer(guid);
+        // A login that ends while its master is logged out is taken by the random bot manager, which would keep the character online.
+        if (pending.login && bot && sRandomPlayerbotMgr.GetPlayerBot(guid) && !sRandomPlayerbotMgr.IsRandomBot(bot) && !TofuAutonomousAlt::IsActive(bot))
+        {
+            sRandomPlayerbotMgr.LogoutPlayerBot(guid);
+            return true;
+        }
+        if (!master) // wait for the login under way, to catch it
+            return !pending.login || (bot && GET_PLAYERBOT_AI(bot)) || waited >= LOGIN_WAIT_MS; // in world is not yet managed: the AI comes with the manager
         Group* group = master->GetGroup();
         PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(master);
         PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
